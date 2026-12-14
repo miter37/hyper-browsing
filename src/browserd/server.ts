@@ -760,7 +760,7 @@ class ProfileWorker {
     if (method === "page.goto") {
       if (!page) throw new Error("sessionId required");
       const urlBefore = page.url();
-      const res: any = await navigate(page, params.url);
+      const res: any = await navigate(page, params.url, { allowEarlyRead: true });
       const blocked = await detectBlock(page);
       if (blocked) {
         res.blocked = blocked;

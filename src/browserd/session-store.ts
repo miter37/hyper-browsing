@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
-import { navigate } from "../engine/navigate";
+import { navigate, type NavigateResult } from "../engine/navigate";
 import { registerPopupHandler, type PopupEffect } from '../engine/popups';
 
 export interface SessionInfo {
@@ -13,6 +13,7 @@ export interface SessionInfo {
   /** Set when the session opened but navigation did not complete; the session is still usable. */
   navigationError?: string;
   status?: number;
+  network?: NavigateResult["network"];
   interstitial?: "passed" | "still";
   setupStatus?: 'ready'|'partial';
   setupError?: string;
@@ -460,13 +461,14 @@ export class SessionStore {
     // A navigation failure must not discard the session: the caller can retry or inspect it.
     let navigationError: string | undefined;
     let status: number | undefined;
+    let network: NavigateResult["network"] | undefined;
     let interstitial: SessionInfo["interstitial"];
     if (url) {
-      try { ({ status, interstitial } = await navigate(page, url)); }
+      try { ({ status, interstitial, network } = await navigate(page, url, { allowEarlyRead: true })); }
       catch (error: any) { navigationError = error?.message || String(error); }
     }
     if (navigationError) return { id, url: page.url(), title: "", navigationError, setupStatus:record.setupStatus, setupError:record.setupError };
-    return { id, url: page.url(), title: await page.title().catch(() => ""), status, interstitial,setupStatus:record.setupStatus,setupError:record.setupError };
+    return { id, url: page.url(), title: await page.title().catch(() => ""), status, interstitial, network, setupStatus:record.setupStatus,setupError:record.setupError };
   }
 
   get(id: string): Page {

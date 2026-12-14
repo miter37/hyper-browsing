@@ -212,6 +212,34 @@ export interface BlockInfo { kind: string; evidence: string; hint: string }
 export interface ObservationInfo { complete: boolean; errors: string[]; skippedNodes: number }
 export interface PageStateInfo { state: 'ready'|'loading'|'blocked'|'navigation_error'|'partial'|'unknown'; evidence?: string; blocked?: BlockInfo }
 
+// Reuse the same content threshold and visible loading markers for inspection and navigation.
+const MEANINGFUL_TEXT = 200;
+const VISIBLE_LOADING_JS = `[...document.querySelectorAll(
+  '[aria-busy=true],[role=progressbar],[class*=skeleton],[data-testid*=skeleton]'
+)].some(el => {
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === 'visible';
+})`;
+
+/** Positive evidence for reading, not a guarantee of hydration or network idleness. */
+export async function hasReadableContent(page: Page): Promise<boolean> {
+  return page.evaluate<boolean>(`(() => {
+    if (!document.body || document.readyState === 'loading' || ${VISIBLE_LOADING_JS}) return false;
+    const root = document.querySelector('main, [role="main"]') || document.body;
+    // Exclude page chrome and controls. Count nested lists and table cells only once.
+    let characters = 0, counted;
+    for (const el of root.querySelectorAll('p, pre, td, dd, li, [role="cell"], [role="listitem"]')) {
+      if (counted?.contains(el)) continue;
+      if (el.closest('nav, header, footer, aside, form, [role="navigation"], [role="dialog"], [aria-hidden="true"]')) continue;
+      if (!el.getClientRects().length || getComputedStyle(el).visibility !== 'visible') continue;
+      counted = el;
+      characters += (el.innerText || '').trim().length;
+      if (characters >= ${MEANINGFUL_TEXT}) return true;
+    }
+    return false;
+  })()`).catch(() => false);
+}
+
 /** Page operability, never a claim that a user's task succeeded. */
 export async function inspectPageState(page: Page, observation?: ObservationInfo, waitMs = 0): Promise<PageStateInfo> {
   const deadline = Date.now() + Math.max(0, Math.min(waitMs, 3000));
@@ -223,10 +251,8 @@ export async function inspectPageState(page: Page, observation?: ObservationInfo
     const state = await page.evaluate(`(() => {
       if (!document.documentElement || !document.body) return {state:'unknown',evidence:'missing document'};
       const text=(document.body.innerText || '').replace(/\\s+/g,' ').trim();
-      const busy=[...document.querySelectorAll('[aria-busy=true],[role=progressbar],[class*=skeleton],[data-testid*=skeleton]')].some(el=>{
-        const r=el.getBoundingClientRect(), s=getComputedStyle(el);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';
-      });
-      if (document.readyState==='loading' || (busy && (text.length<200 || /^(loading|please wait|잠시만 기다려)[. …!]*$/i.test(text)))) return {state:'loading',evidence:'visible loading markers without meaningful content'};
+      const busy=${VISIBLE_LOADING_JS};
+      if (document.readyState==='loading' || (busy && (text.length<${MEANINGFUL_TEXT} || /^(loading|please wait|잠시만 기다려)[. …!]*$/i.test(text)))) return {state:'loading',evidence:'visible loading markers without meaningful content'};
       if (text || document.querySelector('input,button,a[href],img,canvas,video')) return {state:'ready'};
       return {state:'unknown',evidence:'no meaningful page content'};
     })()`).catch(() => ({ state:'unknown',evidence:'page inspection failed' })) as PageStateInfo;

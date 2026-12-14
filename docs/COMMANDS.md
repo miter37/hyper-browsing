@@ -113,6 +113,12 @@ or `timeout`, plus `log` (Playwright's last steps). A target cut off by a scroll
 automatically; one inside a collapsed container is refused even with `--force` (`clipped`: hover or open its parent).
 `hover` leaves the pointer there, so a following click on the revealed item works.
 
+For `session open` and `goto`, a successful document with enough visible prose or table/list content and
+no visible loading indicator can be read at DOMContentLoaded. In this case `network: "unchecked"` means
+the network idle wait was skipped. Other pages retain the bounded wait (`settled` or `busy`).
+Saved action steps and restored tabs still wait. For data that arrives later, use `wait-for` or `verify`
+on the specific result you need. Visible content alone does not guarantee that every widget is ready.
+
 Every action waits for the page to settle and returns `effect`: `urlChanged` (+ `status`, new `title`, `h1`,
 `blocked` when the new page is a bot check), `targetChanged`, `targetGone`, and `page` = changes elsewhere
 (`valueChanges`, `stateChanges`, dialogs/menus `opened`/`closed`, `interactiveDelta`, `appeared`/`disappeared` button and

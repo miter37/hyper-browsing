@@ -40,6 +40,25 @@ async function world(t) {
   return { c, context, start, root };
 }
 
+test('open and goto report early reads through the daemon and keep blocked-page checks', async t => {
+  const { start, context } = await world(t);
+  const prose = '<article><p>' + 'A fully rendered news item. '.repeat(12) + '</p></article>';
+  await context.route('https://news.test/**', r => {
+    const blocked = r.request().url().endsWith('/blocked');
+    const body = blocked ? '<main>Verify you are human</main>' + prose : prose;
+    return r.fulfill({ contentType: 'text/html', body });
+  });
+  const { call } = await start();
+  const opened = await call('session.open', { url: 'https://news.test/first' });
+  assert.equal(opened.network, 'unchecked');
+  const next = await call('page.goto', { sessionId: opened.id, url: 'https://news.test/second' });
+  assert.equal(next.network, 'unchecked');
+  assert.equal(next.pageState.state, 'ready');
+  const blocked = await call('page.goto', { sessionId: opened.id, url: 'https://news.test/blocked' });
+  assert.equal(blocked.pageState.state, 'blocked');
+  assert.equal(blocked.blocked.kind, 'captcha');
+});
+
 test('session ids survive a daemon restart, so another agent\'s session keeps working', async (t) => {
   const { start } = await world(t);
   const first = await start();

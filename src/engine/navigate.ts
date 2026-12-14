@@ -1,3 +1,4 @@
+import { hasReadableContent } from "./page-state";
 import { pacedInput } from "./input-pacing";
 import type { Page } from "playwright";
 
@@ -7,8 +8,8 @@ import type { Page } from "playwright";
 export interface NavigateResult {
   url: string;
   title: string;
-  /** "settled" when the network went quiet, "busy" when it never did (ads still loading). */
-  network: "settled" | "busy";
+  /** "unchecked" means visible content was ready without waiting for network idle. */
+  network: "settled" | "busy" | "unchecked";
   /** HTTP status of the main document (503, 403... tell an outage or a block from an empty page). */
   status?: number;
   /**
@@ -21,18 +22,28 @@ export interface NavigateResult {
 export const DEFAULT_NAV_TIMEOUT_MS = 45000;
 export const DEFAULT_SETTLE_MS = 1500;
 
-export async function navigate(page: Page, url: string, options: { timeoutMs?: number; settleMs?: number } = {}): Promise<NavigateResult> {
+export async function navigate(page: Page, url: string, options: {
+  timeoutMs?: number;
+  settleMs?: number;
+  allowEarlyRead?: boolean;
+} = {}): Promise<NavigateResult> {
   const timeout = options.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS;
   const settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
 
   const response = await pacedInput(page, () => page.goto(url, { waitUntil: "domcontentloaded", timeout }), url);
 
-  let network: NavigateResult["network"] = "busy";
-  try {
-    await page.waitForLoadState("networkidle", { timeout: settleMs });
-    network = "settled";
-  } catch {
-    // Expected on ad-heavy sites; the document is already interactive.
+  // Only ordinary reads can finish early. Saved steps and restored tabs may depend on hydration.
+  const readable = options.allowEarlyRead && options.settleMs === undefined &&
+    response?.ok() && await hasReadableContent(page);
+  let network: NavigateResult["network"] = "unchecked";
+  if (!readable) {
+    try {
+      await page.waitForLoadState("networkidle", { timeout: settleMs });
+      network = "settled";
+    } catch {
+      // An ad or a long poll can keep an otherwise usable page busy.
+      network = "busy";
+    }
   }
 
   // Automatic wait for Cloudflare challenge / interstitial loading pages (e.g. "잠시만 기다리십시오…", "Just a moment...")
