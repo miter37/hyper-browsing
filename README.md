@@ -2,25 +2,28 @@
 
 **English** · [한국어](README.ko.md)
 
-**Let AI agents use local Chrome and share what they learn about websites.**
+**AI agents can browse local Chrome in fewer steps, learn site workflows, and work across profiles in parallel.**
 
-Connect an agent over MCP, run a command from the terminal, or load the [agent skill](SKILL.md). Agents can work in different Chrome profiles, reuse verified procedures, and return to live page controls when a site changes.
+| Feature | What your agent can do |
+| --- | --- |
+| [Fast browsing on the first visit](#tools-by-task) | Find just the controls it needs, read a table in one call, or move through a calendar and verify both dates with one `select_dates` call. No site setup required. |
+| [Site memory and learning](#site-memory) | After three sessions with the same steps, Hyper-Browsing can draft a reusable procedure. Agents can share verified procedures across profiles and revisit the live page when a site changes. |
+| [Multiple agents and Chrome profiles](#multiple-agents) | Run different profiles in parallel or give two agents separate tabs in the same profile. Agents on the same profile share its login. |
+| [Tab reuse and cleanup](#multiple-agents) | Start in one tab, wait for a slot when capacity is full, then close only the tabs that belong to the task. |
+
+[Quick start](#quick-start) · [MCP](docs/MCP.md) · [CLI](docs/COMMANDS.md) · [Agent skill](SKILL.md) · [Timings](#input-timing) · [Privacy](#privacy-and-permissions)
 
 [![CI](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml/badge.svg)](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml) [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d)](package.json) [![MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-### Airbnb in one tab · Site memory off
+## Live demo · Airbnb without site memory
 
 ![Chrome searches Osaka on Airbnb, advances the calendar four months, selects May 10–14, adds two adults and one child, and displays stays on a map](assets/airbnb-search.gif)
 
 [Download MP4 · 30 fps · 2.1 MB](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [Current input timings](#input-timing) · [Agent comparison](#agent-timings)
 
-**Four month advances and two dates in 4.46 seconds with the previous pacing policy.** One `select_dates` call moved the calendar and verified both dates. The full recording shows a scripted MCP run at 1× from the loaded homepage to the results, with site memory and learning disabled. No reservation was made.
+> “Find a stay in Osaka for two adults and one child, May 10–14. Check the results on the map and stop before booking.”
 
-> **Try asking**
->
-> “Use my work profile to compare three hotels. Check the dates and guest count on each results page. Return a table with the total prices, stop before booking, and close your tabs.”
-
-[Quick start](#quick-start) · [Tools](#tools-by-task) · [Multiple agents](#multiple-agents) · [Site memory](#site-memory) · [Privacy](#privacy-and-permissions)
+**One tab, four month advances, both dates verified in 4.46 seconds.** This scripted MCP run used the previous input timing policy with site memory and learning disabled. The recording plays at 1× from the loaded homepage to the results.
 
 ## Quick start
 
