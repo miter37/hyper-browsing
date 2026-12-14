@@ -14,6 +14,7 @@ import { pointedRuntimeDir, knownRuntimeDirs, claimRuntimeHome, POINTER_FILE } f
  */
 export interface DoctorDeps {
   config: AppConfig;
+  profileRuntime?: string;
   chrome: ChromeManager;
   sessions?: SessionStore;
   lastSweep?: { at: string; closed: string[] };
@@ -54,7 +55,7 @@ export async function runDoctor(d: DoctorDeps, fix: boolean) {
   checks.push(runtime);
 
   // 2. Startup locks left by a crashed start.
-  const locks = [lockState(path.join(c.runtimeDir, "chrome-startup.lock")), lockState(path.join(c.runtimeDir, "daemon-start.lock"))].filter(Boolean) as any[];
+  const locks = [lockState(path.join(d.profileRuntime || c.runtimeDir, "chrome-startup.lock")), lockState(path.join(c.runtimeDir, "daemon-start.lock"))].filter(Boolean) as any[];
   const staleLocks = locks.filter((l) => l.stale);
   const lockCheck: Check = { name: "locks", ok: !staleLocks.length, detail: { locks } };
   if (staleLocks.length && fix) { for (const l of staleLocks) fs.rmSync(l.file, { force: true }); lockCheck.fixed = `removed ${staleLocks.length} stale lock(s)`; lockCheck.ok = true; }
@@ -81,12 +82,12 @@ export async function runDoctor(d: DoctorDeps, fix: boolean) {
   // 4. Signed-in profile, and its backups.
   const userDataDir = d.chrome.getState()?.userDataDir || profileDir;
   if (userDataDir) {
-    const backupsDir = path.join(c.runtimeDir, "profile-backups", path.basename(userDataDir));
+    const backupsDir = path.join(d.profileRuntime || c.runtimeDir, "profile-backups", path.basename(userDataDir));
     const backups = fs.existsSync(backupsDir) ? fs.readdirSync(backupsDir).sort() : [];
-    const login = hasLogin(userDataDir);
+    const login = hasLogin(userDataDir, state?.profileDirectory);
     const profile: Check = { name: "profile", ok: login, detail: { userDataDir, cookies: login, backups: backups.length, newestBackup: backups[backups.length - 1] || null } };
     if (!login && backups.length && fix) {
-      try { await d.relaunch(); profile.fixed = "restored the login files from the newest backup and relaunched Chrome"; profile.ok = hasLogin(userDataDir); }
+      try { await d.relaunch(); profile.fixed = "restored the login files from the newest backup and relaunched Chrome"; profile.ok = hasLogin(userDataDir, state?.profileDirectory); }
       catch (error: any) { profile.advice = String(error?.message || error).slice(0, 300); }
     } else if (!login) profile.advice = backups.length ? "No cookies in the profile: run with fix to restore the newest login backup." : "The profile has no saved login yet. Sign in once in the agent's Chrome window; it then persists and is backed up daily.";
     checks.push(profile);

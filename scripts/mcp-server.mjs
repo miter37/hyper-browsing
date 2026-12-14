@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Zero-dependency MCP stdio server (JSON-RPC 2.0, line-delimited). */
 import fs from 'node:fs';
+import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
@@ -23,6 +24,8 @@ function readCredentials(){
   if(!Number.isInteger(port)||port<1||port>65535||!token)throw new Error('Invalid browserd endpoint credentials');
   return {endpoint:'http://127.0.0.1:'+port,token};
 }
+// The daemon can reclaim this connection’s tabs even if we exit before stdin closes.
+const owner = `mcp-${process.pid}-${randomUUID()}`;
 let started=false;
 const RECOVERY='Call browser_doctor with fix: true once. Do not kill Chrome or node, do not pick ports, do not delete or rename profile folders. If the doctor cannot fix it, tell the user what it reported.';
 function tail(file,lines=25){try{return fs.readFileSync(file,'utf8').split(/\r?\n/).slice(-lines).join('\n');}catch{return undefined;}}
@@ -41,7 +44,7 @@ async function defaultRpc(method,params,retried=false){
   let credentials;
   try{credentials=readCredentials();}
   catch(error){started=false;return {ok:false,execution:'not_started',reason:'daemon_credentials_unavailable',error:String(error?.message||error)};}
-  let response=await postRpc({...credentials,method,params});
+  let response=await postRpc({...credentials,method,params:{...params,owner}});
   // 401: whatever answers on the recorded port is not this runtime's daemon (another install, an old token). The
   // command was refused unread, so it is safe to find or start our own daemon and send it once more.
   if(!response.rpcOk&&/unauthorized/i.test(String(response.result?.error||''))&&response.result?.execution==='not_started'){
@@ -75,7 +78,7 @@ export function createMcpHandler(rpc=defaultRpc){
           const offered=message.params?.protocolVersion;
           const version=offered==='2025-03-26'?'2025-03-26':PROTOCOL;
           return ok({protocolVersion:version,capabilities:{tools:{}},serverInfo:SERVER_INFO,
-            instructions:'Local Chrome browser automation. Always inspect current refs before acting. No blind retries after outcome_unknown. Explicit user approval is required before external writes. '
+            instructions:'Use session_open with the requested profile, reuse its first tab with navigate, and always call session_finish at task end. Additional tabs are for concurrent work only. A queued open returns a ticket. Call session_wait with it until resumed, never repeat session_open while waiting. Local Chrome browser automation. Always inspect current refs before acting. No blind retries after outcome_unknown. Explicit user approval is required before external writes. '
             +'Known sites: when a result carries siteMemory, read it first and use its saved actions (run_saved_action) before exploring by hand. '
             +'After finishing a task by hand on a site, save what worked with site_knowledge_save (a short guide and the actions that worked), so the next visit starts from it. '
             +'Read data in bulk: read_table for tables and grids (filter rows with where), page_data for JSON the page loaded, run_script for a read-only script that collects many values at once; not one read_text per element. '
@@ -107,7 +110,16 @@ if(process.argv[1]&&fs.realpathSync(process.argv[1])===fs.realpathSync(fileURLTo
   // Keep stdout a *pure* MCP channel. Diagnostics go to stderr.
   const lines=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
   let pending=0,closed=false;
-  const finish=()=>{if(closed&&pending===0)process.exit(0);};
+  let finishing = false;
+  const finish = async () => {
+    if (!closed || pending || finishing) return;
+    finishing = true;
+    // EOF is a best-effort cleanup. Never launch a daemon solely to close a task.
+    if (started) try {
+      await postRpc({...readCredentials(), method:'session.closeAll', params:{owner}, timeoutMs:5000, completionWaitMs:0});
+    } catch { /* The daemon also expires idle owners. */ }
+    process.exit(0);
+  };
   lines.on('line',async line=>{
     if(!line.trim())return;
     pending++;

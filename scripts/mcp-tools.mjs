@@ -22,13 +22,16 @@ const confirmation = B('Set true ONLY after the user explicitly approved this ex
 const targetMessage = 'Provide exactly one of locator or ref, never both. Ambiguous targets are rejected with candidates; narrow with nth or within, or take a new snapshot.';
 
 export const TOOLS = [
+  tool('browser_profiles', 'List exact Chrome names and directories without starting a browser.', {}, [], true),
+  tool('session_wait', 'Wait up to 15 seconds for the queued profile. When your turn arrives, open the original URL once and return sessionId. If still queued use the same ticket again.', {ticket:S('Ticket from session_open.')}, ['ticket']),
+  tool('session_finish', 'End this task. Close its tabs and popups on every profile. Call before returning the final answer.', {}, []),
   tool('browser_status', 'Inspect local Chrome/browser daemon status and current sessions.', {}, [], true),
-  tool('browser_doctor', 'When the browser does not work (startup failed, daemon unreachable, Chrome not answering, unauthorized, repeated errors): diagnose and, with fix: true, repair it safely - reattach to the running Chrome, relaunch only if it is dead, clear stale locks, close idle tabs, restore the login from backup. Call this ONCE instead of killing processes, changing ports or touching profile folders yourself.', {fix:B('Repair what is wrong (safe steps only).')}, []),
-  tool('session_open', 'Open a browser window for this task and return its stable session ID. Each session has its own window in the shared, signed-in Chrome, and sessions of different agents run side by side.', { url: S('HTTP(S) URL to open.'), locale: S('Optional locale, e.g. ko-KR.'), viewport: S('Optional viewport, e.g. 1440x900.'), isolated: B('Run in a separate Chrome (at most one extra) that starts with a copy of the main login. For work that must not share the main browser (heavy pages, risky flows). Sign-ins made there are not kept, and some sites end the other login when one account is used in two browsers.') }, ['url']),
+  tool('browser_doctor', 'When the browser does not work (startup failed, daemon unreachable, Chrome not answering, unauthorized, repeated errors): diagnose and, with fix: true, repair it safely - reattach to the running Chrome, relaunch only if it is dead, clear stale locks, close idle tabs, restore the login from backup. Call this ONCE instead of killing processes, changing ports or touching profile folders yourself.', {fix:B('Repair what is wrong (safe steps only).'), sessionId}, []),
+  tool('session_open', 'Start or reuse the primary tab for this profile. Use navigate for sequential work. When queued, continue with session_wait using the returned ticket. Always finish with session_finish.', { profile:S('Exact managed profile name or directory.'), additional:B('Only for a second site that must remain open concurrently.'), url: S('HTTP(S) URL to open.'), locale: S('Optional locale, e.g. ko-KR.'), viewport: S('Optional viewport, e.g. 1440x900.'), isolated: B('Run in a separate Chrome (at most one extra) that starts with a copy of the main login. For work that must not share the main browser (heavy pages, risky flows). Sign-ins made there are not kept, and some sites end the other login when one account is used in two browsers.') }, ['url']),
   tool('session_list', 'List open browser tabs/sessions.', {}, [], true),
   tool('navigate', 'Load a URL in an existing session tab and return the resulting page state.', {sessionId, url:S('HTTP(S) URL to load.')}, ['sessionId','url']),
   tool('back', 'Go back one step in the session tab history.', {sessionId}, ['sessionId']),
-  tool('session_close', 'Close one session tab, not the whole browser.', {sessionId}, ['sessionId']),
+  tool('session_close', 'Close this tab and its popups. The last task closes its managed Chrome.', {sessionId}, ['sessionId']),
   tool('snapshot', 'Compact observation of current page with short-lived element references. If the result lists frames, that content is inside iframes: pass frame to look inside.', {sessionId, query:S('Optional query for relevant controls.'), limit:N('Maximum elements to show.',1,100), frame}, ['sessionId'], true),
   tool('list_items', 'Extract repeated result cards and their titles/links (text holds the rest of each card: price, rating, date). otherGroups counts other repeated lists on the page; narrow with query if the wrong list came back. For rows and columns use read_table.', {sessionId, query:S('Optional text filter.'), limit:N('Results per read.',1,100), offset:N('Skip this many items (paging; see nextOffset).',0,1000), frame}, ['sessionId'], true),
   tool('read_table', 'Read a data table or grid as rows and columns (TSV), with paging and a row filter run in the page. Works for HTML tables and ARIA grids, including grids drawn on a canvas or virtualised whose cells read_text cannot see. Prefer this over many read_text calls for any tabular data.', {sessionId, query:S('Pick the table whose column names or label contain this text (default: the largest table).'), index:N('Pick a table by index (see otherTables).',0,100), columns:{type:'array',items:{type:'string'},description:'Only these columns (names or parts of names).'}, where:{type:'array',items:{type:'object',properties:{column:{type:'string'},op:{type:'string',enum:['>','>=','<','<=','=','!=','contains']},value:{type:['string','number']}},required:['column','op','value']},description:'Keep rows matching all conditions. Numbers like $1.2M, 45.3B, 12%, (3.5) compare as numbers: {"column":"Value","op":">=","value":700000}.'}, links:B('Add a link column with the first link of each row.'), offset:N('First matching row to return (paging; see nextOffset).',0,100000), limit:N('Rows per read (default 50).',1,500), frame}, ['sessionId'], true),
@@ -159,9 +162,9 @@ const MAX_TITLE = 160, MAX_VALUE = 6000, MAX_LIST_CHARS = 20000;
 function clip(text, max) { return typeof text === 'string' && text.length > max ? text.slice(0, max) + '…' : text; }
 function shapeForMcp(name, args, result) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
-  if (name === 'session_open' && result.id && !result.sessionId) result = { sessionId: result.id, ...result };
+  if (['session_open','session_wait'].includes(name) && result.id && !result.sessionId) result = { sessionId: result.id, ...result };
   if (name === 'session_close' && result.closed) {
-    return { ok: result.ok !== false, closed: result.closed, ...(result.siteMemory ? { siteMemory: result.siteMemory } : {}), ...(result.learning?.learningPending ? { learningPending: true } : {}), requestId: result.requestId };
+    return { ok: result.ok !== false, closed: result.closed, ...(result.browserClosed !== undefined ? {browserClosed: result.browserClosed} : {}), ...(result.closedPopups ? {closedPopups: result.closedPopups} : {}), ...(result.siteMemory ? { siteMemory: result.siteMemory } : {}), ...(result.learning?.learningPending ? { learningPending: true } : {}), requestId: result.requestId };
   }
   if (typeof result.title === 'string') result.title = clip(result.title, MAX_TITLE);
   if (result.effect && typeof result.effect.title === 'string') result.effect = { ...result.effect, title: clip(result.effect.title, MAX_TITLE) };
@@ -201,8 +204,11 @@ async function runDaemonTool(name,args,rawCall) {
   const call=(method,params)=>rawCall(method,args.frame!==undefined&&params&&typeof params==='object'?{...params,frame:args.frame}:params);
   validateToolInput(name,args);
   switch(name){
+    case 'browser_profiles': return rpc(call,'browser.profiles',{});
+    case 'session_wait': return rpc(call,'session.wait',{ticket:args.ticket});
+    case 'session_finish': return rpc(call,'session.closeAll',{});
     case 'browser_status': return rpc(call,'browser.status',{});
-    case 'session_open': return rpc(call,'session.open',copy(args,['url','viewport','locale','isolated']));
+    case 'session_open': return rpc(call,'session.open',copy(args,['url','viewport','locale','isolated','profile','additional']));
     case 'session_list': return rpc(call,'session.list',{});
     case 'navigate': return rpc(call,'page.goto',copy(args,['sessionId','url']));
     case 'back': return rpc(call,'page.back',copy(args,['sessionId']));
@@ -212,7 +218,7 @@ async function runDaemonTool(name,args,rawCall) {
     case 'scroll': return rpc(call,'page.scroll',{sessionId:args.sessionId,direction:args.direction||'down',distance:args.distance,times:args.times});
     case 'hover': return rpc(call,'page.hover',copy(args,['sessionId','locator','ref','nth','within']));
     case 'browser_doctor': {
-      const r=await rpc(call,'browser.doctor',{fix:Boolean(args.fix)});
+      const r=await rpc(call,'browser.doctor',{...copy(args,['sessionId']),fix:Boolean(args.fix)});
       // The daemon itself cannot start: there is nothing more to repair from here. Stop, do not loop.
       if(r&&r.ok===false&&['browser_startup_failed','daemon_unreachable','daemon_credentials_unavailable'].includes(r.reason))
         return {...r,recovery:'The browser daemon cannot start (see error and log). Tell the user what it says; do not retry in a loop, kill processes, change ports or touch profile folders.'};

@@ -18,6 +18,8 @@ export interface SessionInfo {
 }
 
 export interface OpenOptions {
+  owner?: string;
+  additional?: boolean;
   /** Called on the new tab before it navigates (viewport, locale). */
   prepare?: (page: Page) => Promise<void>;
   /** Open in another browser (the isolated Chrome) instead of this store's context. */
@@ -26,7 +28,21 @@ export interface OpenOptions {
   idPrefix?: string;
 }
 
-interface SessionRecord {
+export interface RebindOptions {
+  /** Drop passively adopted tabs (`popup_*`, `restored_*`) when Chrome restarts after being closed. */
+  dropPassive?: boolean;
+  /** Drop all main-Chrome sessions (e.g., when switching to a different Chrome profile). */
+  clearMain?: boolean;
+}
+
+function isBlankOrInternalUrl(url?: string): boolean {
+  const u = (url || "").trim().toLowerCase();
+  return !u || u === "about:blank" || u === "chrome://newtab" || u === "chrome://newtab/";
+}
+
+interface Binding { owner?: string; parentId?: string; additional?: boolean }
+
+interface SessionRecord extends Binding {
   page: Page;
   /** Lives in another browser (isolated Chrome): never rebound or recreated when the main Chrome restarts. */
   external?: boolean;
@@ -37,7 +53,7 @@ interface SessionRecord {
 }
 
 /** What survives a daemon restart for each session: the Chrome tab it is bound to and when it was last used. */
-interface SavedTab { id: string; targetId: string; lastUsed: number; url?: string }
+interface SavedTab extends Binding { id: string; targetId: string; lastUsed: number; url?: string }
 
 export interface SweepOptions {
   /** Close tabs nobody used for this long. */
@@ -46,17 +62,26 @@ export interface SweepOptions {
   maxTabs: number;
   minIdleMs: number;
 }
+function positiveLimit(key: string, fallback: number) {
+  const value = Number(process.env[key]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+const OWNER_LIMIT = Math.max(1, Math.floor(positiveLimit("WEBAGENT_TABS_PER_OWNER", 4)));
 export const DEFAULT_SWEEP: SweepOptions = {
-  idleMs: Number(process.env.WEBAGENT_TAB_IDLE_HOURS || 6) * 3600_000,
-  maxTabs: Number(process.env.WEBAGENT_MAX_TABS || 20),
+  idleMs: positiveLimit("WEBAGENT_TAB_IDLE_HOURS", 0.25) * 3600_000,
+  maxTabs: Math.max(1, Math.floor(positiveLimit("WEBAGENT_MAX_TABS", 12))),
   minIdleMs: 15 * 60_000,
 };
 
 export class SessionStore {
+  private opening = 0;
+  private reserved = new WeakSet<Page>();
   private ignored = new WeakSet<Page>();
   private lastUsed = new Map<string, number>();
   private targetIds = new WeakMap<Page, Promise<string | undefined>>();
   private saveTimer?: NodeJS.Timeout;
+  private saveRevision = 0;
   /** Pages being created as session windows right now; popup adoption waits for them so it never steals one. */
   private creating = new Set<Promise<unknown>>();
   /** Each new session gets its own window (set for a real Chrome; tests on a launched context use tabs). */
@@ -75,9 +100,15 @@ export class SessionStore {
       if(this.creating.size)await Promise.allSettled([...this.creating]);
       const existing=[...this.sessions].find(([,r])=>r.page===page);
       if(existing)return {sessionId:existing[0],url:page.url(),title:await page.title().catch(()=>''),setupStatus:existing[1].setupStatus||'ready'};
-      const prepare=parentId?this.sessions.get(parentId)?.prepare:undefined;
+      const parent = parentId ? this.sessions.get(parentId) : undefined;
+      const owner = parent?.owner;
+      if (parentId && (!parent || this.full(owner))) {
+        await page.close().catch(() => {});
+        return { url: page.url(), title: "", setupStatus: "partial" as const, setupError: "Popup closed: task ended or tab limit reached" };
+      }
+      const prepare = parent?.prepare;
       const id=`popup_${crypto.randomUUID().slice(0,8)}`;
-      const record:SessionRecord={page,lastUrl:page.url(),prepare,setupStatus:'ready'};
+      const record:SessionRecord={page,owner,parentId,external:parent?.external,lastUrl:page.url(),prepare,setupStatus:'ready'};
       this.sessions.set(id,record);this.watchParent(page,id);this.used(id);
       try{if(prepare)await prepare(page);}catch{record.setupStatus='partial';record.setupError='Inherited page settings could not be applied';}
       return {sessionId:id,url:page.url(),title:await page.title().catch(()=>''),setupStatus:record.setupStatus!,setupError:record.setupError};
@@ -120,12 +151,16 @@ export class SessionStore {
 
   async saveNow(): Promise<void> {
     if (!this.persistFile) return;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    const revision = ++this.saveRevision;
     const tabs: SavedTab[] = [];
     for (const [id, rec] of this.sessions) {
       if (rec.page.isClosed()) continue;
       const targetId = await this.targetIdOf(rec.page);
-      if (targetId) tabs.push({ id, targetId, lastUsed: this.lastUsed.get(id) || Date.now(), url: rec.lastUrl });
+      if (targetId) tabs.push({ id, targetId, lastUsed: this.lastUsed.get(id) || Date.now(), url: rec.lastUrl, owner: rec.owner, parentId: rec.parentId, additional: rec.additional });
     }
+    if (revision !== this.saveRevision) return;
     try {
       fs.mkdirSync(path.dirname(this.persistFile), { recursive: true });
       const tmp = this.persistFile + ".tmp";
@@ -135,6 +170,65 @@ export class SessionStore {
   }
 
   private used(id: string): void { this.lastUsed.set(id, Date.now()); this.scheduleSave(); }
+
+  has(id: string) { return this.sessions.has(id); }
+
+  owns(id: string, owner?: string) {
+    const rec = this.sessions.get(id);
+    return !!rec && rec.owner === owner;
+  }
+
+  ids(owner?: string) {
+    return [...this.sessions].filter(([, rec]) => rec.owner === owner && !rec.page.isClosed()).map(([id]) => id);
+  }
+
+  /** Only long-lived stdio clients have a process lease. CLI invocations exit after every command. */
+  static disconnectedOwners(owners: Iterable<string | undefined>): string[] {
+    const gone: string[] = [];
+    for (const owner of new Set(owners)) {
+      if (!owner) continue;
+      const match = /^mcp-([1-9]\d{0,9})-[0-9a-f-]{36}$/.exec(owner);
+      if (!match) continue;
+      // Signal zero checks process existence without delivering any signal. Access denied
+      // is not proof of exit. A recycled PID simply falls back to ordinary idle expiry.
+      try { process.kill(Number(match[1]), 0); }
+      catch (error: any) { if (error.code === "ESRCH") gone.push(owner); }
+    }
+    return gone;
+  }
+
+  owners() {
+    return [...this.sessions.values()].map(record => record.owner);
+  }
+
+  primary(owner: string, isolated: boolean) {
+    return this.ids(owner).find(id => {
+      const rec = this.sessions.get(id)!;
+      return !rec.parentId && !rec.additional && Boolean(rec.external) === isolated;
+    });
+  }
+
+  descendants(parentId: string): string[] {
+    return [...this.sessions].filter(([, r]) => r.parentId === parentId)
+      .flatMap(([id]) => [...this.descendants(id), id]);
+  }
+
+  availableSlots() {
+    const live = this.idleList();
+    const launchTab = live.some(r => r.id.startsWith("restored_") && isBlankOrInternalUrl(r.url));
+    return Math.max(0, DEFAULT_SWEEP.maxTabs - live.length - this.opening + Number(launchTab));
+  }
+
+  checkOwnerLimit(owner?: string) {
+    if (owner && this.ids(owner).length >= Math.min(OWNER_LIMIT, DEFAULT_SWEEP.maxTabs)) {
+      throw Object.assign(new Error("Tab limit reached for this task. Navigate an existing tab or close one first."), { execution: "not_started" });
+    }
+  }
+
+  private full(owner?: string) {
+    return this.idleList().length + this.opening >= DEFAULT_SWEEP.maxTabs ||
+      (owner && this.ids(owner).length >= OWNER_LIMIT);
+  }
 
   /** Open sessions that live in the isolated Chrome. */
   externalCount(): number { return [...this.sessions.values()].filter((r) => r.external && !r.page.isClosed()).length; }
@@ -149,8 +243,7 @@ export class SessionStore {
 
   /**
    * Closes tabs left behind by finished, crashed or abandoned tasks: idle past idleMs, or - above maxTabs - the
-   * least recently used ones idle for minIdleMs. A tab used recently by any agent is never closed, and one tab
-   * always stays so Chrome does not exit.
+   * least recently used ones idle for minIdleMs. No placeholder is created after the final task.
    */
   async sweepIdle(options: SweepOptions = DEFAULT_SWEEP): Promise<string[]> {
     const rows = this.idleList();
@@ -161,10 +254,8 @@ export class SessionStore {
       if (r.idleMs > options.minIdleMs) close.add(r.id);
     }
     if (!close.size) return [];
-    if (close.size >= rows.length) await this.context.newPage().catch(() => undefined);
     for (const id of close) {
-      await this.sessions.get(id)?.page.close().catch(() => {});
-      this.sessions.delete(id); this.lastUsed.delete(id);
+      try { await this.close(id); } catch { close.delete(id); }
     }
     this.scheduleSave();
     return [...close];
@@ -176,12 +267,14 @@ export class SessionStore {
     this.watchedContexts.add(context);
     context.on("page", (page) => {
       setTimeout(async () => {
-        if (page.isClosed() || this.ignored.has(page)) return;
+        if (page.isClosed() || this.ignored.has(page) || this.reserved.has(page)) return;
         if (this.creating.size) await Promise.allSettled([...this.creating]);
         const claimed = [...this.sessions.values()].some((r) => r.page === page);
         if (!claimed) {
-          // Adopt user-opened tabs/OAuth popups instead of closing them
+          // Adopt user-opened tabs/OAuth popups instead of closing them,
+          // but do not accumulate opener-less blank/new-tab pages as popup sessions.
           const opener=await page.opener().catch(()=>null);
+          if (!opener && isBlankOrInternalUrl(page.url())) return;
           const parent=opener?[...this.sessions].find(([,r])=>r.page===opener)?.[0]:undefined;
           await this.adoptPopup(page,parent).catch(()=>{});
         }
@@ -196,7 +289,7 @@ export class SessionStore {
       // A tab this runtime knew before a restart keeps its session id and its last-use time.
       const known = saved.get((await this.targetIdOf(page)) || "");
       const id = known && !this.sessions.has(known.id) ? known.id : `restored_${crypto.randomUUID().slice(0, 8)}`;
-      this.sessions.set(id, { page, lastUrl: page.url() });this.watchParent(page,id);
+      this.sessions.set(id, { page, lastUrl: page.url(), owner: known?.owner, parentId: known?.parentId, additional: known?.additional });this.watchParent(page,id);
       this.lastUsed.set(id, known?.lastUsed || Date.now());
     }
     this.scheduleSave();
@@ -204,20 +297,41 @@ export class SessionStore {
 
   /** Refresh URLs after every command, before Chrome gets relaunched. */
   captureUrls(): void {
-    for (const rec of this.sessions.values()) {
-      if (!rec.page.isClosed()) rec.lastUrl = rec.page.url() || rec.lastUrl;
+    const browserConnected = typeof this.context?.browser === "function" ? this.context.browser()?.isConnected() : undefined;
+    for (const [id, rec] of [...this.sessions.entries()]) {
+      if (rec.page.isClosed()) {
+        // If Chrome itself is still connected, this tab was closed individually and should not be resurrected.
+        if (browserConnected === true) {
+          this.sessions.delete(id);
+          this.lastUsed.delete(id);
+        }
+        continue;
+      }
+      rec.lastUrl = rec.page.url() || rec.lastUrl;
     }
   }
 
-  async rebindContext(context: BrowserContext): Promise<void> {
+  async rebindContext(context: BrowserContext, options: RebindOptions = {}): Promise<void> {
     this.captureUrls();
     // Isolated sessions live in another Chrome: a main-Chrome restart leaves them as they are.
     const external = [...this.sessions].filter(([, rec]) => rec.external);
     const old = new Map([...this.sessions].filter(([, rec]) => !rec.external));
-    const desired = [...old.entries()].map(([id, rec]) => ({
-      id, url: rec.lastUrl || "about:blank", prepare: rec.prepare,
+    const desired = options.clearMain ? [] : [...old.entries()].filter(([id, rec]) => {
+      const stillInTarget = !rec.page.isClosed() && typeof rec.page.context === "function" && rec.page.context() === context;
+      if (stillInTarget) return true;
+      // Never mass-resurrect passively adopted popup_* tabs across a Chrome restart.
+      if (id.startsWith("popup_")) return false;
+      // Never resurrect blank restored_* tabs, and drop passive restored_* tabs when Chrome was externally closed.
+      if (id.startsWith("restored_") && (options.dropPassive || isBlankOrInternalUrl(rec.lastUrl))) return false;
+      return true;
+    }).map(([id, rec]) => ({
+      id, url: rec.lastUrl || "about:blank", prepare: rec.prepare, owner: rec.owner, parentId: rec.parentId, additional: rec.additional,
       setupStatus: rec.setupStatus, setupError: rec.setupError,
     }));
+    const keptIds = new Set([...external.map(([id]) => id), ...desired.map((r) => r.id)]);
+    for (const id of [...this.lastUsed.keys()]) {
+      if (!keptIds.has(id)) this.lastUsed.delete(id);
+    }
     this.context = context;
     this.sessions.clear();
     for (const [id, rec] of external) this.sessions.set(id, rec);
@@ -242,9 +356,9 @@ export class SessionStore {
         const matches = [...available].filter(p => !p.isClosed() && p.url() === row.url);
         if (matches.length === 1) page = matches[0];
       }
-      if (!page) page = await context.newPage();
+      if (!page) page = [...available].find(p => !p.isClosed() && isBlankOrInternalUrl(p.url())) || await this.newSessionPage(context);
       available.delete(page);
-      const record: SessionRecord = { page, lastUrl: row.url, prepare: row.prepare,
+      const record: SessionRecord = { page, lastUrl: row.url, prepare: row.prepare, owner: row.owner, parentId: row.parentId, additional: row.additional,
         setupStatus: row.setupStatus || "ready", setupError: row.setupError };
       this.sessions.set(row.id, record);
       this.watchParent(page, row.id);
@@ -278,21 +392,37 @@ export class SessionStore {
     let done!: () => void;
     const creating = new Promise<void>((r) => { done = r; });
     this.creating.add(creating);
+    let created: string | undefined;
     const arrived: Page[] = [];
     const onPage = (p: Page) => { arrived.push(p); };
     context.on("page", onPage);
     try {
       const cdp = await browser.newBrowserCDPSession();
-      const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, background: true,
-        width: this.windowSize.width, height: this.windowSize.height } as any) as any;
-      await cdp.detach().catch(() => {});
+      try {
+        const createdTarget = await cdp.send("Target.createTarget", {
+          url: "about:blank", newWindow: true, background: true,
+          width: this.windowSize.width, height: this.windowSize.height,
+        });
+        created = createdTarget.targetId;
+      } finally {
+        await cdp.detach().catch(() => {});
+      }
       const deadline = Date.now() + 5000;
       while (Date.now() < deadline) {
-        for (const p of arrived) if ((await this.targetIdOf(p)) === targetId) return p;
+        for (const p of arrived) if ((await this.targetIdOf(p)) === created) return p;
         await new Promise((r) => setTimeout(r, 50));
       }
       throw new Error("new window did not appear");
-    } catch {
+    } catch (error) {
+      // A confirmed target might be slow to appear. Never open a second one on timeout.
+      if (created) {
+        const cleanup = await browser.newBrowserCDPSession().catch(() => undefined);
+        if (cleanup) {
+          await cleanup.send("Target.closeTarget", { targetId: created }).catch(() => {});
+          await cleanup.detach().catch(() => {});
+        }
+        throw error;
+      }
       return context.newPage();
     } finally {
       context.off("page", onPage);
@@ -302,11 +432,28 @@ export class SessionStore {
 
   async open(url?: string, options: OpenOptions = {}): Promise<SessionInfo> {
     const context = options.context || this.context;
-    const page = await this.newSessionPage(context);
+    this.watchForPopups(context);
+    // Claim the launch tab synchronously, before any concurrent opener can see it.
+    const blank = context.pages?.().find(p => {
+      if (p.isClosed() || this.reserved.has(p) || !isBlankOrInternalUrl(p.url())) return false;
+      const known = [...this.sessions].find(([, rec]) => rec.page === p);
+      return known ? known[0].startsWith("restored_") : context !== this.context && !this.externalCount();
+    });
+    const previous = blank && [...this.sessions].find(([, r]) => r.page === blank)?.[0];
+    if (this.full(options.owner) && !(previous && (!options.owner || this.ids(options.owner).length < OWNER_LIMIT))) {
+      throw Object.assign(new Error("Tab limit reached. Reuse an existing session with navigate or close a finished tab."), { execution: "not_started" });
+    }
+    if (previous) { this.sessions.delete(previous); this.lastUsed.delete(previous); }
+    if (blank) this.reserved.add(blank);
+    this.opening++;
+    let page: Page;
+    try { page = blank || await this.newSessionPage(context); }
+    finally { this.opening--; }
+    this.reserved.add(page);
     const id = `${options.idPrefix || "task"}_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
     // Claim the page immediately - before navigating, which can take up to tens of seconds -
     // so popup adoption never races a slow but legitimate navigation.
-    const record:SessionRecord={ page, lastUrl: page.url(), prepare: options.prepare,setupStatus:'ready', external: context !== this.context };
+    const record:SessionRecord={ page, owner: options.owner, additional: options.additional, lastUrl: page.url(), prepare: options.prepare,setupStatus:'ready', external: context !== this.context };
     this.sessions.set(id,record);this.watchParent(page,id);this.used(id);
     if(options.prepare)try{await options.prepare(page);}catch{record.setupStatus='partial';record.setupError='Page settings could not be applied';}
     // A navigation failure must not discard the session: the caller can retry or inspect it.
@@ -346,22 +493,14 @@ export class SessionStore {
   async close(id: string): Promise<void> {
     const rec = this.sessions.get(id);
     if (!rec) throw new Error(`Unknown session: ${id}`);
-    await rec.page.close().catch(() => {});
+    if (!rec.page.isClosed()) await rec.page.close();
     this.sessions.delete(id); this.lastUsed.delete(id); this.scheduleSave();
   }
 
-  /** Closes every open tab this daemon knows about. The bulk sweep behind `session close --all`. */
-  async closeAll(): Promise<string[]> {
-    const closed = [...this.sessions.keys()];
-    for (const rec of this.sessions.values()) await rec.page.close().catch(() => {});
-    this.sessions.clear(); this.lastUsed.clear(); this.scheduleSave();
-    return closed;
-  }
-
-  async list(): Promise<SessionInfo[]> {
+  async list(visible: (id: string) => boolean = () => true): Promise<SessionInfo[]> {
     const rows: SessionInfo[] = [];
     for (const [id, rec] of this.sessions) {
-      if (rec.page.isClosed()) continue;
+      if (!visible(id) || rec.page.isClosed()) continue;
       rec.lastUrl = rec.page.url() || rec.lastUrl;
       rows.push({ id, url: rec.page.url(), title: await rec.page.title().catch(() => "") });
     }

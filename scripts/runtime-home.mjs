@@ -5,7 +5,7 @@
  * own runtime folder, so two installs ran two daemons, two Chromes and two copies of the login profile:
  * one install was signed in, the other was not, and they fought over ports. Now the first daemon to start
  * records its runtime in ~/.hyper-browsing/runtime-home.json and every later entry point uses that one
- * runtime: one daemon, one Chrome, one signed-in profile. WEBAGENT_RUNTIME_DIR still overrides everything.
+ * runtime: one daemon, one Chrome per active profile. WEBAGENT_RUNTIME_DIR still overrides everything.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,7 +50,7 @@ export function claimRuntimeHome(runtimeDir) {
     fs.writeFileSync(POINTER_FILE, JSON.stringify({
       runtimeDir: path.resolve(runtimeDir),
       claimedAt: new Date().toISOString(),
-      note: 'Every hyper-browsing install on this machine uses this runtime: one daemon, one Chrome, one signed-in profile. Move it only with: hyper-browsing doctor --home <dir>',
+      note: 'Every hyper-browsing install on this machine uses this runtime: one daemon, one Chrome per active profile. Move it only with: hyper-browsing doctor --home <dir>',
     }, null, 2));
   } catch {}
   return path.resolve(runtimeDir);

@@ -1,3 +1,4 @@
+import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -5,7 +6,7 @@ const base=path.dirname(fileURLToPath(import.meta.url)),root=path.resolve(base,'
 const trials=JSON.parse(await fs.readFile(path.join(base,'trials.json'),'utf8'));
 const sessionIndex=new Map();
 for(const day of ['13','14','15']){
-const sessions='C:/Users/doyoon.kim/.codex/sessions/2026/10/'+day;
+const sessions=path.join(os.homedir(),'.codex','sessions','2026','10',String(day));
 for(const file of await fs.readdir(sessions).catch(()=>[])){
  if(!file.endsWith('.jsonl'))continue;
  const text=await fs.readFile(path.join(sessions,file),'utf8');const first=JSON.parse(text.split('\n')[0]);

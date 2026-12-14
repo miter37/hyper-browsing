@@ -132,3 +132,90 @@ test('path traversal and computed environment access are rejected', async t => {
   await fs.writeFile(file, 'const token = process["env"].TOKEN;');
   await assert.rejects(scanActionFile(file), /computed process access/);
 });
+
+test('context rebinding drops popup_* and blank restored_* tabs and honors dropPassive/clearMain', async () => {
+  const makePage = (url, ctx) => ({
+    url: () => url,
+    title: async () => url,
+    isClosed: () => false,
+    context: () => ctx,
+    on: () => {},
+    opener: async () => null,
+  });
+  let pageHandler;
+  const ctx1 = {
+    on: (ev, fn) => { if (ev === 'page') pageHandler = fn; },
+    pages: () => [blankRestored, realRestored],
+    newPage: async () => taskPage,
+  };
+  const blankRestored = makePage('about:blank', ctx1);
+  const realRestored = makePage('https://kept.example/', ctx1);
+  const taskPage = makePage('https://task.example/', ctx1);
+  const popupTab = makePage('https://popup.example/', ctx1);
+  const blankPopupTab = makePage('about:blank', ctx1);
+
+  const store = new SessionStore(ctx1);
+  await store.adoptExisting();
+  const explicit = await store.open();
+  store.sessions.get(explicit.id).lastUrl = 'https://task.example/';
+  // Trigger watchForPopups for both a real popup and an opener-less blank tab
+  pageHandler(popupTab);
+  pageHandler(blankPopupTab);
+  await new Promise(r => setTimeout(r, 20));
+  const before = await store.list();
+  assert.ok(before.some(s => s.id.startsWith('popup_') && s.url === 'https://popup.example/'));
+  assert.ok(!before.some(s => s.id.startsWith('popup_') && s.url === 'about:blank'), 'blank opener-less tab must not be adopted as popup');
+
+  // Rebind to a new context: popup_* and blank restored_* must NOT be resurrected
+  const createdUrls = [];
+  const ctx2Pages = [];
+  const ctx2 = {
+    on: () => {},
+    pages: () => ctx2Pages,
+    newPage: async () => {
+      let cur = 'about:blank';
+      const p = {
+        url: () => cur,
+        title: async () => cur,
+        isClosed: () => false,
+        context: () => ctx2,
+        on: () => {},
+        goto: async (u) => { cur = u; createdUrls.push(u); return { status: () => 200 }; },
+        waitForLoadState: async () => {},
+      };
+      ctx2Pages.push(p);
+      return p;
+    },
+  };
+  await store.rebindContext(ctx2);
+  const afterDefault = await store.list();
+  assert.ok(afterDefault.some(s => s.id === explicit.id));
+  assert.ok(afterDefault.some(s => s.url === 'https://kept.example/'));
+  assert.ok(!afterDefault.some(s => s.id.startsWith('popup_')), 'popup_* must not be resurrected on restart');
+  assert.ok(!afterDefault.some(s => s.id.startsWith('restored_') && s.url === 'about:blank'), 'blank restored_* must not be resurrected');
+
+  // Rebind with dropPassive: drops restored_* too, keeps explicit task_*
+  const ctx3Pages = [];
+  const ctx3 = {
+    on: () => {},
+    pages: () => ctx3Pages,
+    newPage: async () => {
+      let cur = 'about:blank';
+      const p = {
+        url: () => cur, title: async () => cur, isClosed: () => false, context: () => ctx3, on: () => {},
+        goto: async (u) => { cur = u; return { status: () => 200 }; }, waitForLoadState: async () => {},
+      };
+      ctx3Pages.push(p);
+      return p;
+    },
+  };
+  await store.rebindContext(ctx3, { dropPassive: true });
+  const afterDropPassive = await store.list();
+  assert.equal(afterDropPassive.length, 1);
+  assert.equal(afterDropPassive[0].id, explicit.id);
+
+  // Rebind with clearMain (profile switch): drops all old main-Chrome sessions
+  const ctx4 = { on: () => {}, pages: () => [], newPage: async () => { throw new Error('must not open tabs on clearMain'); } };
+  await store.rebindContext(ctx4, { clearMain: true });
+  assert.equal((await store.list()).length, 0);
+});

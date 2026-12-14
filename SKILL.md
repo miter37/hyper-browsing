@@ -24,13 +24,13 @@ metadata:
 
 ## 기본 흐름
 
-1. session open으로 작업 세션을 만든다. 새 탭이 열리면 effect.newSessions의 URL·제목을 확인하고 해당 sessionId를 명시적으로 사용한다. 여러 새 탭 중 하나를 임의로 고르지 않는다.
+1. 먼저 `browser profiles`(MCP `browser_profiles`)로 현재 프로필 목록을 읽는다. 사용자가 지정한 이름을 `session open --profile "NAME" --url URL`(MCP `session_open`의 `profile`, `url`)에 그대로 전달한다. 지정이 없으면 기본값을 쓴다. 반환된 `profile`을 확인한다. 새 탭이 열리면 effect.newSessions의 URL·제목을 확인하고 해당 sessionId를 명시적으로 사용한다. 여러 새 탭 중 하나를 임의로 고르지 않는다.
 2. identify와 learning notes 색인으로 기존 능력·노하우를 확인한다. 관련 capability의 본문만 읽는다.
 3. snapshot으로 현재 화면을 관찰한다. 필요하면 dismiss-annoyances, forms, list, screenshot을 사용한다.
 4. 적용 조건이 맞는 검증된 액션을 우선 사용한다. 직접 조작은 방금 본 --ref 또는 역할·이름·맥락을 사용한다. 관찰하지 않은 대상·URL·절차를 추측하지 않는다.
 5. 이미 확인한 여러 입력·선택만 묶을 때 batch를 사용한다. 제출·페이지 이동·중간 판단은 분리한다. 배치는 영구 자산을 만들지 않는다.
 6. effect·pageState와 실제 요청 결과를 읽어 성공을 검증한다. 검색 지역·날짜·인원·필터처럼 기대값이 있는 과업은 verify --input-file로 조건과 가격 기준을 확인한다. 정상 0개 결과도 조건이 맞으면 유효하다. 명령 completed나 페이지 ready만으로 성공을 선언하지 않는다.
-7. 유용한 경험만 최소 저장하거나 skipped로 판단한다. learning finish로 작업 결과와 학습 판단을 분리해 기록하고 session close로 종료한다.
+7. 유용한 경험만 최소 저장하거나 skipped로 판단한다. learning finish로 작업 결과와 학습 판단을 분리해 기록한다. 성공·실패·중단 모두 답변 전에 아래 종료 절차를 실행한다.
 
 ## 실행 결과와 중단 기준
 
@@ -41,18 +41,28 @@ metadata:
 - 응답은 기본적으로 간결하다. --verbose 또는 request status --verbose로 상세 로그와 검증 정보를 확인한다. snapshot과 --observe는 명시적으로 화면 정보를 요청하는 명령이다.
 - 모호한 요소는 임의의 첫 요소로 대체하지 않는다. --ref는 순서가 아닌 관찰한 요소를 가리키며, 교체·의미 변화·페이지 이동 후 stale_ref이면 새 snapshot을 읽는다. 오래된 참조를 영구 액션으로 저장하지 않는다.
 - 배치 실패 시 results와 stoppedAt을 읽는다. 완료된 단계를 롤백했다고 가정하지 않으며 전체 배치를 반복하지 않는다.
-- headless의 브라우저·탐색 실패, 확인된 차단·지속 로딩은 headed로 한 번 자동 전환한다. no_match·숨겨진 메뉴·잘못된 요소만으로 전환하지 않는다. 조회·명시한 페이지 이동만 자동 재시도한다. headedFallback.observationRequired이면 새 snapshot으로 이어간다. 재시작은 임시 입력·화면 상태를 잃을 수 있으며 이전 ref·쓰기·배치를 다시 보내지 않는다. 상세 조건은 docs/BROWSER.md를 읽는다.
+- 같은 프로필의 다른 탭을 방해하지 않는 경우에만 headless의 브라우저·탐색 실패, 확인된 차단·지속 로딩은 headed로 한 번 자동 전환한다. no_match·숨겨진 메뉴·잘못된 요소만으로 전환하지 않는다. 조회·명시한 페이지 이동만 자동 재시도한다. headedFallback.observationRequired이면 새 snapshot으로 이어간다. 재시작은 임시 입력·화면 상태를 잃을 수 있으며 이전 ref·쓰기·배치를 다시 보내지 않는다. 상세 조건은 docs/BROWSER.md를 읽는다.
 
-## 여러 에이전트가 동시에 쓸 때
+## 탭과 프로필 관리
 
-Chrome은 하나다. 로그인한 프로필 하나를 모두가 실시간으로 같이 쓴다.
-- 세션마다 별도 창이 뒤에서 열린다.
-- 다른 세션의 명령은 서로 기다리지 않고 동시에 실행된다. 같은 세션의 명령은 순서대로 실행된다.
-- Chrome 전체를 바꾸는 명령은 진행 중인 작업이 끝난 뒤 혼자 실행된다. 대상은 `browser repair/use/reveal/hide`, 전체 닫기, doctor fix다.
-- 브라우저를 따로 써야 하는 작업이면 `session_open`에 `isolated: true`를 준다. 무거운 페이지, 위험한 흐름, 화면 표시를 다르게 해야 하는 경우가 그렇다.
-  - 두 번째 Chrome(최대 1개)이 메인 쿠키를 복사해 시작한다.
-  - 그 안에서 한 로그인은 남지 않는다. 일부 사이트는 같은 계정을 두 브라우저에서 쓰면 다른 쪽 로그인을 끊는다.
-  - 격리 세션이 모두 닫히고 10분이 지나면 그 Chrome과 폴더가 사라진다.
+- 매 작업마다 목록을 다시 읽는다. 이름과 디렉터리의 대응을 기억하거나 순서로 추측하지 않는다. 이름이 없거나 중복되면 임의의 계정으로 진행하지 않는다. 프로필이나 로컬 경로를 사이트 지식·코드에 저장하지 않는다.
+- 각 프로필은 독립된 Chrome에서 동시에 실행된다. 같은 프로필에서는 작업마다 창이 분리되며 쿠키와 로그인은 공유된다. 다른 작업에 영향을 주는 로그아웃·계정 변경에 주의한다. 일상 작업에 `browser use`를 쓰지 않는다.
+- CLI는 Codex 스레드 ID 또는 Claude 세션 ID가 있으면 자동으로 구분한다. 식별자가 없는 환경에서는 작업별 고유한 `--owner TASK`를 **모든 명령에 동일하게** 붙인다. MCP는 연결별로 구분한다. MCP 프로세스가 비정상 종료되면 데몬이 5초마다 감지해 정리한다. CLI는 종료 명령을 꼭 실행한다. 기본 유휴 만료 시간은 15분이다.
+- 기본은 프로필당 작업 탭 하나다. 빈 창을 미리 띄우지 말고 첫 URL로 바로 연다. 다음 사이트·검색·재시도는 기존 ID로 `goto --session ID --url URL`(MCP `navigate`)을 쓴다. 같은 작업에서 같은 프로필을 다시 열면 기본 탭을 재사용한다.
+- 동시에 유지해야 할 사이트에만 `--new-tab`(MCP `additional: true`)을 사용하고 끝난 탭은 즉시 `session close --session ID`로 닫는다. 한도에 도달하면 기존 탭을 재사용한다. 소유자를 바꿔 새 탭을 만들지 않는다.
+- 별도 임시 로그인이 꼭 필요할 때만 `--isolated`를 쓴다. 임시 Chrome에서 바꾼 로그인은 유지되지 않는다.
+
+## 다른 작업이 자리를 쓰고 있을 때
+
+- 프로필 전체의 탭 한도가 찼으면 `session open`은 `status: queued`와 `ticket`, 현재 순번 `position`을 돌려준다. 새 탭을 만들거나 같은 열기 명령을 다시 보내지 않는다.
+- 곧바로 같은 소유자로 `session wait --ticket TICKET`(MCP `session_wait`)을 호출한다. 최대 15초 기다리며 차례가 오면 원래 URL을 한 번 열고 `resumed: true`, `id`를 돌려준다. 이 ID로 작업을 이어간다. 여전히 대기 중이면 같은 티켓으로 다시 기다린다.
+- `browser status`의 `waiting`에서 순번과 `ready` 여부를 확인할 수 있다. 대기 요청 없이 90초가 지나면 티켓이 만료된다. 취소·종료 시 종료 절차로 티켓도 반환한다. 자기 작업의 탭 한도에 걸리면 불필요한 탭을 먼저 닫는다.
+
+## 종료 절차
+
+1. 작업 완료·오류·취소 시 열린 탭과 팝업을 정리한다. 사용자가 창을 유지하라고 한 경우나 사용자 입력을 기다리는 동안에는 필요한 탭을 유지한다.
+2. MCP는 `session_finish`, CLI는 `session close --all`로 **이번 작업 소유의 탭만** 닫는다. 소유자 없는 기존 CLI 세션은 반환받은 ID별로 닫는다. 작업의 마지막 탭을 닫으면 다른 작업이 쓰지 않는 관리 Chrome도 종료된다.
+3. `session list`(MCP `session_list`)로 남은 작업 탭이 없는지 확인한다. 다른 작업의 탭 또는 사용자의 개인 Chrome을 닫지 않는다. 정리가 실패하면 남은 상태를 알린다.
 
 ## 브라우저가 안 될 때
 
@@ -75,7 +85,7 @@ doctor가 고치지 못하면 보고한 내용을 사용자에게 전하고 멈�
 
 external_write / irreversible / unclassified 동작은 현재 작업에 대한 사용자 승인을 근거로 --confirm을 전달한다. 저장된 성공 이력은 새 작업의 승인을 대신하지 않는다.
 
-쓰기 결과가 불명확하면 먼저 APPLIED / NOT_APPLIED / UNKNOWN을 확인한다. APPLIED는 재실행하지 않는다. UNKNOWN이면 중복 실행을 중지하고 사용자에게 상태를 알린다. 로그인·CAPTCHA·2FA는 browser reveal로 사용자의 직접 처리를 요청하며 강제로 우회하지 않는다.
+쓰기 결과가 불명확하면 먼저 APPLIED / NOT_APPLIED / UNKNOWN을 확인한다. APPLIED는 재실행하지 않는다. UNKNOWN이면 중복 실행을 중지하고 사용자에게 상태를 알린다. 로그인·CAPTCHA·2FA는 browser reveal --session ID로 사용자의 직접 처리를 요청하며 강제로 우회하지 않는다.
 
 ## 아는 사이트와 사이트 메모
 

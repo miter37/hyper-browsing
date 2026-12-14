@@ -21,8 +21,8 @@ process.stdout.write('Hyper-Browsing — local-first browser automation for AI a
 };
 if(!argv.length||['help','--help','-h'].includes(argv[0])){help();process.exit(0);}
 if(argv[0]==='--version'||argv[0]==='-v'){process.stdout.write('0.3.0\n');process.exit(0);}
-// One machine = one runtime (see scripts/runtime-home.mjs): every install drives the same daemon, Chrome
-// and signed-in profile. WEBAGENT_RUNTIME_DIR set by hand keeps an isolated runtime.
+// One machine = one runtime (see scripts/runtime-home.mjs): every install drives the same daemon
+// and named profile pool. WEBAGENT_RUNTIME_DIR set by hand keeps an isolated runtime.
 const runtime=resolveRuntimeDir(ROOT);
 const resolved=process.env.WEBAGENT_RUNTIME_DIR?(process.env.WEBAGENT_RUNTIME_RESOLVED||''):'1';
 const env={...process.env,WEBAGENT_HOME:ROOT,WEBAGENT_RUNTIME_DIR:runtime,WEBAGENT_RUNTIME_RESOLVED:resolved};

@@ -20,7 +20,7 @@ export type ProfileMode = "auto" | "managed" | "real";
 export interface ChromeProfileCandidate {
   /** On-disk profile directory name, e.g. "Default" or "Profile 1". */
   directory: string;
-  /** Human readable name from Chrome's Local State, e.g. "doyoon". */
+  /** Human readable name from Chrome's Local State, e.g. "Work". */
   displayName: string;
   /** Real Chrome user-data root that contains this profile. */
   root: string;
@@ -129,10 +129,10 @@ function compareProfiles(a: ChromeProfileCandidate, b: ChromeProfileCandidate): 
  * Every Chrome profile visible on this machine, ordered so index 0 is "the first profile".
  * Reads Chrome's Local State when present, and probes the directory layout otherwise.
  */
-export async function listChromeProfiles(): Promise<ChromeProfileCandidate[]> {
+export async function listChromeProfiles(roots = chromeRoots()): Promise<ChromeProfileCandidate[]> {
   const found: ChromeProfileCandidate[] = [];
   const seen = new Set<string>();
-  for (const root of chromeRoots()) {
+  for (const root of roots) {
     if (!(await exists(root))) continue;
     const perRoot: ChromeProfileCandidate[] = [];
     try {
@@ -423,7 +423,7 @@ export async function forceReleaseChromeProfile(config: AppConfig, profile: Reso
   }
 
   const locksRemoved: string[] = [];
-  if (chromeProcessesUsing(profile.userDataDir).length === 0) {
+  if (!pids.length || chromeProcessesUsing(profile.userDataDir).length === 0) {
     for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
       const p = path.join(profile.userDataDir, name);
       try {
@@ -494,7 +494,7 @@ export async function resolveChromeProfile(config: AppConfig, options: ResolveOp
       userDataDir: dir,
       profileDirectory,
       displayName: name,
-      managed: normalizeForMatch(dir).startsWith(normalizeForMatch(config.runtimeDir)),
+      managed: normalizeForMatch(dir).startsWith(normalizeForMatch(config.runtimeDir) + "/"),
       source: "explicit",
       reason: "Using the explicitly configured user-data directory " + dir + " (profile \"" + profileDirectory + "\").",
     };
@@ -620,10 +620,16 @@ export async function announcedPort(userDataDir: string): Promise<number | undef
 /** A Chrome already serving DevTools for this profile, found by its announced port: reattach instead of restarting. */
 export async function liveChromePort(userDataDir: string, candidates: Array<number | undefined> = []): Promise<number | undefined> {
   const announced = await announcedPort(userDataDir);
+  const browserPath = announced ? (await fs.readFile(path.join(userDataDir, "DevToolsActivePort"), "utf8")
+    .catch(() => "")).split(/\r?\n/)[1]?.trim() : undefined;
   for (const port of [...new Set([announced, ...candidates])]) {
     if (!port) continue;
     const version = await fetchJson("http://127.0.0.1:" + port + "/json/version", 1000);
-    if (version && version.webSocketDebuggerUrl) return port;
+    if (!version?.webSocketDebuggerUrl) continue;
+    // A stale port can now point to a completely different profile. Check Chrome's browser id.
+    if (browserPath && port === announced && !version.webSocketDebuggerUrl.endsWith(browserPath)) continue;
+    if (port !== announced && !mainChromePid(userDataDir)) continue;
+    return port;
   }
   return undefined;
 }
@@ -664,15 +670,16 @@ function backupRoot(config: AppConfig, userDataDir: string): string {
   return path.join(config.runtimeDir, "profile-backups", path.basename(userDataDir));
 }
 
-export function hasLogin(userDataDir: string): boolean {
-  return ["Default/Network/Cookies", "Default/Cookies"].some((f) => fsSync.existsSync(path.join(userDataDir, f)));
+export function hasLogin(userDataDir: string, directory = "Default"): boolean {
+  return [directory + "/Network/Cookies", directory + "/Cookies"].some((f) => fsSync.existsSync(path.join(userDataDir, f)));
 }
 
 /**
  * Before Chrome starts on an agent-owned profile (nothing holds its files then): leave a do-not-delete note,
  * bring a lost login back from the newest backup, and back the login files up at most once a day.
  */
-export async function protectProfile(config: AppConfig, userDataDir: string): Promise<{ restoredFrom?: string; backedUp?: string }> {
+export async function protectProfile(config: AppConfig, userDataDir: string, directory = "Default"): Promise<{ restoredFrom?: string; backedUp?: string }> {
+  const files = LOGIN_FILES.map(file => file.replace(/^Default\//, directory + "/"));
   const out: { restoredFrom?: string; backedUp?: string } = {};
   const parent = path.dirname(userDataDir);
   await fs.mkdir(parent, { recursive: true }).catch(() => {});
@@ -683,22 +690,22 @@ export async function protectProfile(config: AppConfig, userDataDir: string): Pr
     "Login backups: " + path.join(config.runtimeDir, "profile-backups") + "\n").catch(() => {});
   const root = backupRoot(config, userDataDir);
   const backups = (await fs.readdir(root).catch(() => [] as string[])).filter((d) => /^\d{4}-\d{2}-\d{2}T/.test(d)).sort();
-  if (!hasLogin(userDataDir) && backups.length) {
+  if (!hasLogin(userDataDir, directory) && backups.length) {
     const newest = path.join(root, backups[backups.length - 1]);
-    for (const rel of LOGIN_FILES) {
+    for (const rel of files) {
       const from = path.join(newest, rel);
       if (fsSync.existsSync(from)) await fs.cp(from, path.join(userDataDir, rel), { recursive: true, force: true }).catch(() => {});
     }
     out.restoredFrom = newest;
   }
   const last = backups.length ? Date.parse(backups[backups.length - 1].replace(/_/g, ":") + "Z") : 0;
-  if (hasLogin(userDataDir) && Date.now() - last > BACKUP_EVERY_MS) {
+  if (hasLogin(userDataDir, directory) && Date.now() - last > BACKUP_EVERY_MS) {
     let total = 0;
-    for (const rel of LOGIN_FILES) total += await sizeOf(path.join(userDataDir, rel));
+    for (const rel of files) total += await sizeOf(path.join(userDataDir, rel));
     if (total <= MAX_BACKUP_BYTES) {
       const stamp = new Date().toISOString().replace(/:/g, "_").slice(0, 19);
       const dest = path.join(root, stamp);
-      for (const rel of LOGIN_FILES) {
+      for (const rel of files) {
         const from = path.join(userDataDir, rel);
         if (fsSync.existsSync(from)) await fs.cp(from, path.join(dest, rel), { recursive: true, force: true }).catch(() => {});
       }
@@ -805,7 +812,7 @@ export class ChromeManager {
     try {
       try { return await this.startLocked(); }
       catch (error: any) {
-        if (!this.profile || !(await resolveHeadless(this.config))) throw error;
+        if (!this.profile || error.execution === "not_started" || !(await resolveHeadless(this.config))) throw error;
         // Only reclaim our owned profile; forceRelease never kills user Chrome.
         await forceReleaseChromeProfile(this.config, this.profile);
         await this.writeDisplayPreference({ headless: false });
@@ -831,7 +838,10 @@ export class ChromeManager {
     const previous = await this.readState();
     const sameProfile = previous && normalizeForMatch(previous.userDataDir) === normalizeForMatch(profile.userDataDir)
       && previous.profileDirectory === profile.profileDirectory;
-    const livePort = await liveChromePort(profile.userDataDir, sameProfile ? [previous!.cdpPort] : []);
+    const livePort = await liveChromePort(profile.userDataDir, sameProfile && this.config.cdpPort ? [previous!.cdpPort] : []);
+    if (livePort && previous && !sameProfile && normalizeForMatch(previous.userDataDir) === normalizeForMatch(profile.userDataDir)) {
+      throw Object.assign(new Error("Another profile is active in this Chrome directory."), { execution: "not_started" });
+    }
     if (livePort) {
       this.profile = profile;
       const attached = await this.attach(livePort);
@@ -847,7 +857,10 @@ export class ChromeManager {
       return { context: attached, state, takeover: { reusedExistingChrome: true, foundBy: sameProfile && previous!.cdpPort === livePort ? "state" : "DevToolsActivePort", killed: [], locksRemoved: [] } };
     }
 
-    let takeover: TakeoverResult = await forceReleaseChromeProfile(this.config, profile);
+    // A private, locked instance never takes over a foreign process. Let Chrome enforce
+    // its own directory lock and avoid blocking all running profiles on a process scan.
+    let takeover: TakeoverResult = profile.managed && !this.config.forceProfileTakeover
+      ? { killed: [], locksRemoved: [] } : await forceReleaseChromeProfile(this.config, profile);
     if (takeover.blockedBy && takeover.blockedBy.length) {
       // The real profile is held by the user's own Chrome. Never close it: mirror it instead.
       const blockedBy = takeover.blockedBy;
@@ -879,7 +892,7 @@ export class ChromeManager {
   private async launch(executable: string, profile: ResolvedChromeProfile, takeover: any): Promise<{ context: BrowserContext; state: ChromeRuntimeState; takeover: any }> {
     this.profile = profile;
     await fs.mkdir(profile.userDataDir, { recursive: true });
-    if (profile.managed) Object.assign(takeover, await protectProfile(this.config, profile.userDataDir).catch(() => ({})));
+    if (profile.managed) Object.assign(takeover, await protectProfile(this.config, profile.userDataDir, profile.profileDirectory).catch(() => ({})));
     // Port 0: Chrome binds a free port itself, so a busy or OS-reserved port cannot stop the start.
     const pinned = this.config.cdpPort;
     const requestedPort = pinned ? await choosePort(pinned) : 0;
@@ -892,6 +905,7 @@ export class ChromeManager {
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-session-crashed-bubble",
+      "--disable-background-mode",
       // Several agents work side by side: a tab or window that is not in front must not be slowed down
       // (timers, rendering, occlusion), or one agent's page stalls while another one's is shown.
       "--disable-features=TranslateUI,OptimizationHints,OptimizationGuideModelDownloading,CalculateNativeWinOcclusion",
@@ -962,7 +976,8 @@ export class ChromeManager {
   private async attach(port: number): Promise<BrowserContext> {
     this.browser = await chromium.connectOverCDP("http://127.0.0.1:" + port);
     this.disconnected = false;
-    this.browser.on("disconnected", () => { this.disconnected = true; });
+    const connected = this.browser;
+    connected.on("disconnected", () => { if (this.browser === connected) this.disconnected = true; });
     const context = this.browser.contexts()[0];
     if (!context) throw new Error("Connected to Chrome but no browser context is available");
     await context.addInitScript(() => {
@@ -990,12 +1005,14 @@ export class ChromeManager {
   async repair(): Promise<{ context: BrowserContext; state: ChromeRuntimeState; takeover: any }> {
     const release = await acquireChromeLock(this.config);
     try {
-      // Drop local Playwright handles first, then reclaim only agent-owned Chrome processes.
+      // Release our own connection gracefully so profile changes are flushed before relaunch.
+      if (this.state?.managed && this.connected()) await this.quitManaged();
       this.browser = undefined;
       this.context = undefined;
       this.disconnected = true;
       const profile = this.profile || await resolveChromeProfile(this.config, { preference: await this.readPreference() });
-      const takeover = await forceReleaseChromeProfile(this.config, profile);
+      const takeover = profile.managed && !this.config.forceProfileTakeover
+        ? { killed: [], locksRemoved: [] } : await forceReleaseChromeProfile(this.config, profile);
       try { await fs.rm(this.statePath(), { force: true }); } catch {}
       this.profile = undefined;
       const started = await this.startLocked();
@@ -1003,6 +1020,34 @@ export class ChromeManager {
     } finally {
       await release();
     }
+  }
+
+  /** Quit only the managed browser behind our existing connection, never a process found by port alone. */
+  async quitManaged(): Promise<boolean> {
+    if (!this.state?.managed || !this.browser) return false;
+    const browser = this.browser;
+    if (browser.isConnected()) {
+      try {
+        const cdp = await browser.newBrowserCDPSession();
+        await cdp.send("Browser.close");
+      } catch (error) {
+        // Closing the last visible tab can win the race with Browser.close.
+        if (browser.isConnected()) throw error;
+      }
+      for (let i = 0; i < 100 && browser.isConnected(); i++) await new Promise(r => setTimeout(r, 25));
+      if (browser.isConnected()) throw new Error("Chrome did not confirm shutdown.");
+    }
+    const pid = this.state.pid;
+    for (let i = 0; pid && i < 100; i++) {
+      try { process.kill(pid, 0); } catch { break; }
+      await new Promise(r => setTimeout(r, 25));
+    }
+    this.browser = undefined;
+    this.context = undefined;
+    this.state = undefined;
+    this.profile = undefined;
+    await fs.rm(this.statePath(), { force: true });
+    return true;
   }
 
   async stop(): Promise<void> {

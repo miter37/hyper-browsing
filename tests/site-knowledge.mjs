@@ -52,7 +52,7 @@ async function daemonFixture(t) {
   await context.route('https://other.test/**', (r) => r.fulfill({ contentType: 'text/html', body: SHOP(r.request().url()) }));
   const page = await context.newPage(); await page.goto('https://shop.test/');
   const daemon = new BrowserDaemon({ ...c, port: 0 });
-  daemon.chrome = { start: async () => ({ context }), ensureConnected: async () => context, getState: () => ({}), stop: async () => {} };
+  daemon.chrome = { connected: () => true, start: async () => ({ context }), ensureConnected: async () => context, getState: () => ({}), stop: async () => {} };
   await daemon.start();
   t.after(async () => { await daemon.stop(); await browser.close(); await fs.rm(root, { recursive: true, force: true }); });
   const endpoint = `http://127.0.0.1:${daemon.server.address().port}`;

@@ -23,33 +23,29 @@ Chrome relaunches: live element references, unsaved form values and transient pa
 the current state as `"headless": true/false`. `hide` is optional, not mandatory — leave it
 revealed if you expect to need the user again soon.
 
-By default the agent drives **the first Chrome profile on the machine**, auto-detected. You do
-not configure anything. `webctl browser status` reports which profile is active and why:
+### Profile selection and task ownership
+
+Start each task by listing the current profiles. The daemon also reads Chrome’s Local State on every open. Use a unique name or directory from the managed list. A missing or ambiguous name stops the open. The order of names is irrelevant.
 
 ```bash
-webctl browser status
-# "displayName": "dy1"
-# "managed": true
-# "reason": "Chrome 153 ignores remote debugging on the real profile directory,
-#            so the agent uses its own profile directory mirroring the first Chrome profile."
+webctl browser profiles
+webctl session open --profile "Work" --url https://example.org --owner report-42
+webctl goto --session ID --url https://example.org/news --owner report-42
+webctl session close --all --owner report-42
+webctl session list --owner report-42
 ```
 
-`managed: true` means Chrome runs on an agent-owned copy of the profile directory. This is
-normal on Chrome 136 and newer, which refuses remote debugging on the real profile directory.
-It is still a real Chrome profile: cookies and login state persist across tasks the same as any
-Chrome profile does. The window itself is headless by default (see above) — `browser reveal`
-it when the user needs to sign in there.
+Use the returned ID in place of ID. Codex and Claude sessions that export a thread or session ID can omit `--owner`. On other hosts, choose a unique task ID and pass it throughout, or set `WEBAGENT_OWNER`. Without an ID, close each returned session explicitly. Owners prevent accidental interference between cooperating local clients. They are not a security boundary.
 
-The agent never closes the user's own Chrome. If your Chrome window is holding the real profile,
-the agent quietly uses its own directory instead.
+MCP clients call `browser_profiles`, then `session_open` with `profile` and `url`. Reuse the tab via `navigate`. Use `additional: true` (CLI `--new-tab`) only for concurrent work. Finish with `session_finish`, including on failure or cancellation. Each stdio connection has a separate owner. Normal EOF attempts cleanup even if the client forgot to finish. The daemon checks every five seconds for exited MCP processes and closes only their tabs. CLI commands are short-lived, so their owners use explicit finish and idle expiry.
 
-To use a different profile:
+Chrome locks a whole user-data directory. If several profiles share one managed root, the first use of each profile seeds a separate persistent directory under the local runtime’s `instances` folder. The original stays intact. Cache and prior tabs are omitted. Subsequent login changes live in the separate directory. There is no ongoing two-way sync. New profile names are discovered from the original managed root. Personal Chrome data is not imported. A site may require a fresh sign-in. Keep runtime directories private.
 
-```bash
-webctl browser profiles                    # see what exists
-webctl browser use --profile "Profile 2"   # pin it
-webctl browser use --auto                  # back to the first profile
-```
+`browser use` sets an installation default only when idle. For ordinary tasks specify `--profile` on open. If no profile is specified, the existing preference or automatic selection applies. Use `browser reveal --session ID` for a particular browser. A restart is refused while another task is using the profile.
+
+### Waiting for another task
+
+If a profile is full, `session_open` returns a FIFO ticket and position without opening a tab. Call `session_wait` with that ticket (CLI `session wait --ticket TICKET`). It waits up to 15 seconds outside the browser lock. When a slot becomes available the original request resumes once and returns `resumed: true`, `waitedMs` and a session ID. If still queued, wait again with the same ticket. `browser_status.waiting` lists this owner’s tickets and readiness. No background navigation happens without a waiter. Finish cancels pending requests. An unattended ticket expires after 90 seconds. A task at its own limit must reuse or close its tabs.
 
 ### Troubleshooting
 
@@ -57,7 +53,7 @@ webctl browser use --auto                  # back to the first profile
 | --- | --- |
 | Any browser failure: startup, daemon unreachable, unauthorized, Chrome not answering, the same error again | `browser_doctor` with `fix: true` (CLI `hyper-browsing doctor --fix`) once, then continue the task |
 | The doctor cannot fix it | Report what it said to the user. Do not kill processes, set ports or touch profile folders |
-| `Unknown session` | The tab is gone (closed, or swept after hours idle). Open a new session; nothing to repair |
+| `Unknown session` | The tab is gone (closed, or swept after its idle timeout). Open a new session; nothing to repair |
 | Need the daemon log | `<runtime>/browserd.log`; the runtime is in `~/.hyper-browsing/runtime-home.json` |
 | Site logged out, or any login/CAPTCHA/2FA wall | `webctl browser reveal`, ask the user to sign in there, then retry |
 
@@ -65,16 +61,16 @@ webctl browser use --auto                  # back to the first profile
 
 | Hazard | Built-in answer |
 | --- | --- |
-| Several installs (skill folder, npx, another agent) | One runtime per machine: the first daemon records it in `~/.hyper-browsing/runtime-home.json`, every entry point uses it. One daemon, one Chrome, one signed-in profile. `WEBAGENT_RUNTIME_DIR` set by hand stays private. |
+| Several installs (skill folder, npx, another agent) | One runtime per machine: the first daemon records it in `~/.hyper-browsing/runtime-home.json`, every entry point uses it. One daemon routes commands to the appropriate profile. `WEBAGENT_RUNTIME_DIR` set by hand stays private. |
 | Two starts at once | Daemon start and Chrome start each take a lock. Late callers wait and then use the instance the first one started. |
 | A port is taken or reserved by Windows | The daemon never kills a process it does not own. It skips to the next free port. Chrome is started with `--remote-debugging-port=0`, picks a free port itself and announces it in `DevToolsActivePort`. |
 | `chrome-state.json` lost or stale, daemon restarted | Chrome is found by the port it announced, and the daemon reattaches. Nothing is restarted. |
 | Daemon restart while other agents work | Session ids are bound to Chrome tab ids (`sessions/tabs.json`), so every agent's session id stays valid after a restart. |
-| Tabs left by finished or crashed tasks | Tabs idle for 6 h are closed at start and every 10 min. Above 20 tabs, the least recently used ones idle for 15 min are closed too. One tab always stays. Tune with `WEBAGENT_TAB_IDLE_HOURS` and `WEBAGENT_MAX_TABS`, or turn off with `WEBAGENT_TAB_SWEEP=0`. |
+| Tabs left by finished or crashed tasks | A maintenance pass runs at startup and every minute. Idle tabs expire after 15 minutes by default. The last task closes the managed browser without creating a placeholder. The defaults are four tabs per owner per profile and twelve per profile. Tune with `WEBAGENT_TAB_IDLE_HOURS`, `WEBAGENT_TABS_PER_OWNER`, and `WEBAGENT_MAX_TABS`. Set `WEBAGENT_TAB_SWEEP=0` to disable idle expiry. |
 | Signed-out or deleted profile | Before Chrome starts, the login files are backed up at most once a day (3 kept, `<runtime>/profile-backups`). They are restored automatically when the cookies are gone. The profile folder carries a do-not-delete note. |
 | `npm run clean` | Never closes Chrome unless asked (`--stop-chrome`). It skips the profile trim while Chrome runs. |
-| Several agents at once | Session commands run side by side: one queue per session, so another agent never waits for a slow page. Chrome-wide commands (repair, profile switch, reveal/hide, close all, doctor fix, a headed fallback) wait until running session work ends, then run alone. Each session opens in its own background window. Chrome runs with background-throttling and window-occlusion off, so no agent's page stalls because another one's is in front. Set `WEBAGENT_WINDOW_PER_SESSION=0` for tabs instead of windows. |
-| Work that needs its own browser | `session_open` with `isolated: true` (CLI `--isolated`). A second Chrome, at most one, starts on a throwaway profile with the main Chrome's cookies copied over CDP. Sign-ins made there are not kept, and some sites end the other login when one account is used in two browsers. It closes, and its folder is deleted, after 10 min without isolated sessions (`WEBAGENT_ISOLATED_IDLE_MIN`). |
+| Several agents at once | Session commands run side by side: one queue per session, so another agent never waits for a slow page. Chrome-wide commands (repair, profile switch, reveal/hide, close all, doctor fix, a headed fallback) wait until running session work ends, then run alone. The first task takes the launch tab. Other agents receive separate windows sharing that profile’s sign-in. Chrome runs with background-throttling and window-occlusion off, so no agent's page stalls because another one's is in front. Set `WEBAGENT_WINDOW_PER_SESSION=0` for tabs instead of windows. |
+| Work that needs its own browser | `session_open` with `isolated: true` (CLI `--isolated`). A second Chrome, at most one, starts on a throwaway profile with the main Chrome's cookies copied over CDP. Sign-ins made there are not kept, and some sites end the other login when one account is used in two browsers. It closes, and its folder is deleted, when the last isolated task closes (`WEBAGENT_ISOLATED_IDLE_MIN`). |
 
 Starting or repairing the browser is setup work. It is **not** completing the user's task.
 

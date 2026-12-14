@@ -88,9 +88,9 @@ test('daemon learning APIs finish independently, expose notes, and close after s
   const {c,page}=await fixture(t);
   const daemon=new BrowserDaemon(c);
   daemon.context=page.context();
-  daemon.chrome={ensureConnected:async()=>page.context()};
+  daemon.chrome={getState:()=>({}),ensureConnected:async()=>page.context()};
   let closed=false;
-  daemon.sessions={get:()=>page,close:async()=>{closed=true;},ignore:()=>{}};
+  daemon.sessions={descendants:()=>[],idleList:()=>[],get:()=>page,close:async()=>{closed=true;},ignore:()=>{}};
   await daemon.dispatch('page.snapshot',{sessionId:'s'});
   const saved=await daemon.dispatch('learning.notes.save',{sessionId:'s',notes:[{capability:'filters',conditions:'desktop',text:'적용된 조건을 다시 확인한다.'}]});
   assert.equal(saved.saved,1);

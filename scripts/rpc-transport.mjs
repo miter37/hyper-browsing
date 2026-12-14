@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 
+/** CLI processes are short lived. Use the calling task's stable id across invocations. */
+export function cliOwner(explicit) {
+  const key = explicit || process.env.WEBAGENT_OWNER || process.env.CODEX_THREAD_ID || process.env.CLAUDE_CODE_SESSION_ID;
+  return key ? 'cli-' + crypto.createHash('sha256').update(key).digest('hex').slice(0, 32) : undefined;
+}
+
 /** A missed reply never proves a transmitted action did not run. Only status reads may follow it. */
 export async function postRpc({endpoint,token,method,params={},timeoutMs=35000,completionWaitMs=60000,requestId=crypto.randomUUID()}) {
   const controller=new AbortController();

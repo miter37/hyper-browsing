@@ -113,13 +113,18 @@ test('failed display preparation preserves every existing session ID',async()=>{
 });
 test('reattachment failure to previous headless Chrome also gets headed startup fallback',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'hb-attach-headed-'));
-  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({webSocketDebuggerUrl:'ws://previous'}));});
+  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({webSocketDebuggerUrl:'ws://previous/devtools/browser/previous'}));});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await fs.rm(root,{recursive:true,force:true});});
   const profile=path.join(root,'profile');await fs.mkdir(path.join(profile,'Default'),{recursive:true});
+  await fs.writeFile(path.join(profile,'DevToolsActivePort'),server.address().port+'\n/devtools/browser/previous');
   await fs.writeFile(path.join(root,'chrome-state.json'),JSON.stringify({userDataDir:profile,profileDirectory:'Default',headless:true,cdpPort:server.address().port}));
   const manager=new ChromeManager({...getConfig(),runtimeDir:root,chromeUserDataDir:profile,chromeProfileDirectory:'Default',headless:true});
-  manager.attach=async()=>{throw new Error('CDP connection closed');};
+  manager.attach=async()=>{
+    // Simulate the original Chrome disappearing before the headed launch.
+    await fs.rm(path.join(profile,'DevToolsActivePort'));
+    throw new Error('CDP connection closed');
+  };
   manager.launch=async()=>({context:{},state:{headless:false},takeover:{}});
   const result=await manager.start();assert.equal(result.state.headedFallback.reason,'CDP connection closed');assert.equal(result.state.headless,false);
 });

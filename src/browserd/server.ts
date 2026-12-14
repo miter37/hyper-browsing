@@ -1,9 +1,12 @@
+import fs from "node:fs/promises";
+import { ProfileCatalog, refused } from "./profile-catalog";
 import http from "node:http";
 import type { BrowserContext, Page } from "playwright";
 import type { AppConfig } from "../config";
 import { ensureRuntime } from "../runtime/paths";
 import { ensureToken } from "./token";
-import { SessionStore } from "./session-store";
+import { SessionStore, DEFAULT_SWEEP } from "./session-store";
+import { TabQueue } from "./tab-queue";
 import { captureSnapshot, saveSnapshot } from "../runtime/snapshot";
 import { actOn, fillOrSelect, goHistory } from "../engine/interact";
 import { locatorFromStrategy, resolveUnique } from "../engine/locators";
@@ -30,7 +33,7 @@ import { RequestStore } from "./request-store";
 import { serial } from "../runtime/learning-policy";
 import crypto from "node:crypto";
 import { needsHeadedFallback, safeHeadedRetry, recoverableBrowserError } from "./headed-fallback";
-import { ChromeManager, listChromeProfiles, resolveChromeProfile, type ProfileMode } from "./chrome-manager";
+import { ChromeManager, liveChromePort, resolveChromeProfile, type ProfileMode, type ChromeRuntimeState } from "./chrome-manager";
 import { navigate } from "../engine/navigate";
 import { findFrame, frameView, listFrames, classifyFrames, FRAME_HINT } from "./frame-view";
 import { readTable } from "../runtime/table-reader";
@@ -93,15 +96,15 @@ class Gate {
   }
   get busy() { return { sessionsRunning: this.readers, chromeWide: this.writer, chromeWideWaiting: this.waitingWriters }; }
 }
-const CHROME_WIDE = new Set(["browser.repair", "browser.use", "browser.reveal", "browser.hide", "session.closeAll"]);
+const CHROME_WIDE = new Set(["browser.repair", "browser.reveal", "browser.hide"]);
 
-export class BrowserDaemon {
+class ProfileWorker {
   private context?: BrowserContext;
-  private sessions?: SessionStore;
-  private chrome: ChromeManager;
-  private token = "";
-  private requests = new RequestStore();
-  private server?: http.Server;
+  sessions?: SessionStore;
+  private startingIsolated = 0;
+  readonly queue = new TabQueue(() => Math.max(0,
+    (this.sessions?.availableSlots() ?? DEFAULT_SWEEP.maxTabs) - this.startingIsolated));
+  readonly chrome: ChromeManager;
   private networkLogs = new Map<string, any[]>();
   private networkListeners = new Map<string, { page: Page; request: (req: any) => void; response: (res: any) => void }>();
 
@@ -119,46 +122,65 @@ export class BrowserDaemon {
     }
   }
 
-  constructor(private config: AppConfig) { this.chrome = new ChromeManager(config); }
+  constructor(protected readonly config: AppConfig, readonly runtime = config) {
+    this.chrome = new ChromeManager(runtime);
+  }
 
-  async start(): Promise<void> {
-    await ensureRuntime(this.config);
-    this.token = await ensureToken(this.config);
-    const started = await this.chrome.start();
-    this.context = started.context;
-    this.sessions = this.makeStore(this.context);
-    await this.sessions.adoptExisting();
-    // An isolated Chrome left by a daemon that died is nobody's now: close it in the background.
-    if (!this.isolatedLauncher) void cleanupIsolatedLeftovers(this.config).catch(() => {});
-    // Tabs left behind by earlier runs (finished, crashed, abandoned tasks) are closed now and every 10 minutes.
-    await this.sweepTabs();
-    this.sweepTimer = setInterval(() => { void this.sweepTabs(); }, 10 * 60_000);
-    this.sweepTimer.unref?.();
+  async runCommand(method: string, params: any) {
+    if (params.sessionId && USER_ACTIONS.has(method)) await this.loadPopupWatch.get(params.sessionId)?.stop();
+    const result = await this.dispatch(method, params);
+    if (method === "session.close" || method === "session.open") this.queue.changed();
+    await this.afterLoadPopups(method, params, result);
+    return result;
+  }
 
-    this.server = http.createServer(async (req, res) => {
-      if (req.method === "GET" && req.url === "/health") {
-        if (req.headers["x-browserd-token"] !== this.token) return json(res, 401, { error: "unauthorized" });
-        return json(res, 200, { status: "ok", pid: process.pid, chrome: this.chrome.getState() });
-      }
-      if (req.method !== "POST" || req.url !== "/rpc") return json(res, 404, { error: "not_found" });
-      if (req.headers.authorization !== `Bearer ${this.token}`) return json(res, 401, { error: "unauthorized" });
-      try {
-        const { method, params = {}, requestId = crypto.randomUUID() } = await readJson(req);
-        const started = Date.now();
-        if (params.sessionId && USER_ACTIONS.has(method)) await this.loadPopupWatch.get(params.sessionId)?.stop();
-        if (method === "session.closeAll") for (const watch of this.loadPopupWatch.values()) await watch.stop();
-        const result = method === "request.status" ? await this.dispatch(method, params) : await this.requests.run(requestId, method, params, () => this.dispatch(method, params));
-        await this.afterLoadPopups(method, params, result);
-        // How long each command took, so slow steps are visible to the agent and in transcripts.
-        if (result && typeof result === "object" && !Array.isArray(result)) (result as any).durationMs = Date.now() - started;
-        const full = params.verbose || params.observe || ["page.snapshot", "page.evaluate", "page.forms", "page.list", "page.table", "page.data", "page.script", "network.stop", "page.sniffApi", "learning.notes"].includes(method);
-        json(res, 200, { ok: true, result: full ? result : compactResult(result) });
-      } catch (error: any) {
-        json(res, 200, { ok: false, execution: error.execution === "not_started" ? "not_started" : "outcome_unknown", error: error?.message || String(error), stack: process.env.WEBAGENT_DEBUG ? error?.stack : undefined });
-      }
+  async reapDisconnected() {
+    const owners = [...(this.sessions?.owners() || []), ...this.queue.owners()];
+    for (const owner of SessionStore.disconnectedOwners(owners)) await this.closeOwned(owner);
+    this.queue.changed();
+  }
+
+  async closeOwned(owner?: string) {
+    this.queue.cancel(owner);
+    return this.gate.exclusive(async () => {
+      const ids = this.sessions?.ids(owner) || [];
+      for (const id of ids) if (this.sessions?.has(id)) await this.closeSession(id);
+      await this.releaseIdle();
+      this.queue.changed();
+      return ids;
     });
+  }
 
-    await new Promise<void>((resolve) => this.server!.listen(this.config.port, this.config.host, resolve));
+  private async closeSession(id: string) {
+    const store = this.store();
+    const children = store.descendants(id);
+    for (const child of children) await this.finishTab(child);
+    const result = await this.finishTab(id);
+    return { ...result, ...(children.length ? { closedPopups: children } : {}) };
+  }
+
+  private async finishTab(id: string) {
+    await this.loadPopupWatch.get(id)?.stop();
+    this.loadPopupWatch.delete(id);
+    this.clearNetwork(id);
+    await this.store().close(id);
+    const learning = await finishObservedLearning(this.config, id).catch((e: any) => ({ learningPending: false, warning: e.message }));
+    const siteMemory = await closeMemory(this.config, id).catch(() => undefined);
+    this.memoryShown.delete(id);
+    const siteKnowledge = await this.knowledgeSuggestion(id).catch(() => undefined);
+    this.stepsBySite.delete(id);
+    return { closed: id, learning, learning_pending: false, ...(siteMemory ? { siteMemory } : {}), ...(siteKnowledge ? { siteKnowledge } : {}) };
+  }
+
+  async releaseIdle() {
+    if (!this.sessions) return false;
+    if (this.isolatedPool && !this.sessions.externalCount()) await this.isolatedPool.stopIfIdle(true);
+    if (!this.chrome.getState()?.managed || this.sessions.idleList().some(r =>
+      !r.id.startsWith("restored_") || !["about:blank", "chrome://newtab/"].includes(r.url))) return false;
+    await this.sessions.saveNow();
+    const closed = await this.chrome.quitManaged();
+    if (closed) { this.context = undefined; this.sessions = undefined; }
+    return closed;
   }
 
   // Popups that open by themselves after a page load (sign-in promos, consent banners) are closed without being
@@ -282,37 +304,44 @@ export class BrowserDaemon {
     await recordMemoryStep(this.config, params.sessionId, { ...base, kind: kind as any, control: control as any, frame: params.frame, frameUrl, submit: Boolean(params.submit), stateChange, ...change });
   }
 
-  private sweepTimer?: NodeJS.Timeout;
   lastSweep?: { at: string; closed: string[] };
-  private tabsFile() { return path.join(this.config.runtimeDir, "sessions", "tabs.json"); }
-  private async sweepTabs() {
+  private tabsFile() { return path.join(this.runtime.runtimeDir, "sessions", "tabs.json"); }
+  async sweepTabs() {
     if (!this.sessions || process.env.WEBAGENT_TAB_SWEEP === "0") return [];
     const closed = await this.sessions.sweepIdle().catch(() => [] as string[]);
+    for (const id of closed) {
+      this.clearNetwork(id);
+      await this.loadPopupWatch.get(id)?.stop();
+      this.loadPopupWatch.delete(id);
+      this.memoryShown.delete(id);
+      this.stepsBySite.delete(id);
+    }
     this.isolatedPool?.sessionsOpen(this.sessions.externalCount());
+    if (closed.length) this.queue.changed();
     if (closed.length) this.lastSweep = { at: new Date().toISOString(), closed };
     return closed;
   }
 
   /** Makes sure this daemon talks to a live Chrome (reattaching to a running one first) and sessions point at it. */
-  private async syncContext() {
-    return serial(`sync:${this.config.runtimeDir}`, () => this.syncContextNow());
+  async syncContext() {
+    return serial(`sync:${this.runtime.runtimeDir}`, () => this.syncContextNow());
   }
   private async syncContextNow() {
     const current = await this.chrome.ensureConnected();
     if (current !== this.context) {
       this.clearNetwork();
       this.context = current;
-      if (this.sessions) await this.sessions.rebindContext(current);
+      if (this.sessions) await this.sessions.rebindContext(current, { dropPassive: true });
       else { this.sessions = this.makeStore(current); await this.sessions.adoptExisting(); }
     }
   }
 
-  private gate = new Gate();
+  readonly gate = new Gate();
   /** Overridable in tests: how the isolated Chrome is started. */
   isolatedLauncher?: IsolatedLauncher;
-  private isolatedPool?: IsolatedPool;
+  isolatedPool?: IsolatedPool;
   private isolated(): IsolatedPool {
-    this.isolatedPool ||= new IsolatedPool(this.isolatedLauncher || chromeLauncher(this.config), () => this.context,
+    this.isolatedPool ||= new IsolatedPool(this.isolatedLauncher || chromeLauncher(this.runtime), () => this.context,
       () => Boolean(this.chrome.getState()?.headless));
     return this.isolatedPool;
   }
@@ -333,7 +362,11 @@ export class BrowserDaemon {
   private async dispatch(method: string, params: any): Promise<any> {
     // A display change relaunches the shared Chrome instance. Never interrupt an
     // in-flight operation in another session, and leave status queries unblocked.
-    if (["request.status", "learning.status", "learning.finish"].includes(method)) return this.dispatchUnlocked(method, params);
+    if (["learning.status", "learning.finish"].includes(method)) return this.dispatchUnlocked(method, params);
+    if (method === "session.close") return this.gate.exclusive(async () => {
+      const result = await this.dispatchUnlocked(method, params);
+      return { ...result, browserClosed: await this.releaseIdle() };
+    });
     if (CHROME_WIDE.has(method) || (method === "browser.doctor" && params.fix)) return this.gate.exclusive(() => this.dispatchWithFallback(method, params));
     const phase = await this.gate.shared(() => serial(`session:${params.sessionId || "new"}:${params.sessionId ? "" : crypto.randomUUID()}`, async () => {
       try { return await this.dispatchWithFallback(method, params, true); }
@@ -358,12 +391,15 @@ export class BrowserDaemon {
       && (original.ok === false || ['session.open','page.goto'].includes(method))) {
       try { original.pageState = await inspectPageState(this.store().get(probeSession),undefined,3000); } catch { /* Preserve the original execution outcome. */ }
     }
-    if (!needsHeadedFallback(method, original) || this.chrome.getState()?.headless !== true) return original;
+    if (original.ticket || !needsHeadedFallback(method, original) || this.chrome.getState()?.headless !== true) return original;
     if (deferRelaunch) return { __headedFallback: { original } };
     return this.headedFallback(method, params, original);
   }
   private async headedFallback(method: string, params: any, original: any): Promise<any> {
     // Another agent may have switched Chrome to headed while this one waited: then just retry below.
+    if ((this.sessions?.idleList?.().length || 0) > 1) {
+      return { ...original, headedFallback: { attempted: false, observationRequired: true, reason: "Other tabs are active. Profile restart deferred." } };
+    }
     const alreadyHeaded = this.chrome.getState()?.headless !== true;
     const fallback: any = { attempted: true, from: "headless", to: "headed", retried: false, observationRequired: true,
       reason: original.reason || original.blocked || original.navigationError || "headless_failure" };
@@ -390,15 +426,15 @@ export class BrowserDaemon {
       try {
         const result = await this.dispatchUnlocked(retryMethod, retryParams);
         fallback.observationRequired = needsHeadedFallback(retryMethod, result);
-        return { ...result, ...(method === "session.open" ? { id: sessionId } : {}), headedFallback: fallback };
+        return { ...result, ...(method === "session.open" ? { id: sessionId, profile: this.chrome.getState()?.displayName } : {}), headedFallback: fallback };
       } catch (error: any) { fallback.retryError = error.message; }
     }
     return { ...original, headedFallback: fallback,
       hint: "Chrome switched to headed mode. Observe the current page and continue; do not replay writes, batches or old element references." };
   }
   private async dispatchUnlocked(method: string, params: any): Promise<any> {
-    if (method === "request.status") return { queriedRequestId: params.requestId, ...this.requests.status(params.requestId) };
     // Bookkeeping and cleanup must not launch/restart Chrome or block a finished user task.
+    if (method === "session.close") return this.closeSession(params.sessionId);
     if (method === "learning.finish") {
       try { return await finishLearning(this.config, params.sessionId, params.input || { taskStatus: params.taskStatus, decision: params.decision, reason: params.reason }); }
       catch (e: any) { if (!e.code) throw e; return { taskStatus: params.taskStatus || params.input?.taskStatus, learningSaved: false, warning: e.message }; }
@@ -406,28 +442,22 @@ export class BrowserDaemon {
     if (method === "learning.status") {
       return await learningStatus(this.config, params.sessionId).catch((e: any) => ({ active: false, learningPending: false, warning: e.message }));
     }
-    if (method === "session.close") {
-      this.clearNetwork(params.sessionId);
-      await this.store().close(params.sessionId);
-      const learning = await finishObservedLearning(this.config, params.sessionId).catch((e: any) => ({ learningPending: false, warning: e.message }));
-      const siteMemory = await closeMemory(this.config, params.sessionId).catch(() => undefined);
-      this.memoryShown.delete(params.sessionId);
-      this.isolatedPool?.sessionsOpen(this.store().externalCount());
-      const siteKnowledge = await this.knowledgeSuggestion(params.sessionId).catch(() => undefined);
-      this.stepsBySite.delete(params.sessionId);
-      return { closed: params.sessionId, learning, learning_pending: false, ...(siteMemory ? { siteMemory } : {}), ...(siteKnowledge ? { siteKnowledge } : {}) };
+    if ((CHROME_WIDE.has(method) || (method === "browser.doctor" && params.fix)) &&
+        this.sessions?.idleList().some(row => !this.sessions!.owns(row.id, params.owner))) {
+      throw refused("Another task is using this profile. A browser restart would interrupt its work.");
     }
-    if (method === "session.closeAll") {
-      this.clearNetwork();
-      const closed = await this.store().closeAll();
-      for (const sessionId of closed) await finishObservedLearning(this.config, sessionId).catch(() => {});
-      return { closed, count: closed.length };
+    if (["browser.doctor", "browser.repair"].includes(method) && !this.chrome.getState() && !this.sessions) {
+      return { ok: true, status: "idle", detail: "Chrome starts on session.open." };
+    }
+    if (!this.sessions && (method === "browser.reveal" || method === "browser.hide")) {
+      await this.chrome.writeDisplayPreference({ headless: method === "browser.hide" });
+      return { status: "configured", next: "Open a session to start Chrome." };
     }
     // Before connecting: the doctor must still answer when Chrome cannot be reached at all.
     if (method === "browser.doctor") {
       const { runDoctor } = await import("./doctor");
       return runDoctor({
-        config: this.config, chrome: this.chrome, sessions: this.sessions, lastSweep: this.lastSweep,
+        config: this.config, profileRuntime: this.runtime.runtimeDir, chrome: this.chrome, sessions: this.sessions, lastSweep: this.lastSweep,
         reconnect: () => this.syncContext(),
         relaunch: async () => {
           this.sessions?.captureUrls?.();
@@ -441,35 +471,6 @@ export class BrowserDaemon {
       }, Boolean(params.fix));
     }
     await this.syncContext();
-    if (method === "health") return { status: "ok", pid: process.pid, chrome: this.chrome.getState() };
-    if (method === "browser.status") return { status: "ok", chrome: this.chrome.getState(), sessions: await this.store().list(),
-      isolated: this.isolatedPool?.status() || { running: false }, activity: this.gate.busy };
-    if (method === "browser.profiles") {
-      const profiles = await listChromeProfiles();
-      return {
-        profiles: profiles.map((p, index) => ({ index, first: index === 0, ...p })),
-        preference: await this.chrome.readPreference(),
-        active: this.chrome.getState(),
-      };
-    }
-    if (method === "browser.use") {
-      // Validate the requested profile before persisting it, so a typo cannot wedge startup.
-      const preference = params.reset ? {} : {
-        profileName: params.profile || undefined,
-        mode: (params.mode as ProfileMode) || undefined,
-        userDataDir: params.userDataDir || undefined,
-        profileDirectory: params.profileDirectory || undefined,
-      };
-      const resolved = await resolveChromeProfile(this.config, { preference });
-      const saved = await this.chrome.writePreference(preference);
-      this.store().captureUrls?.();
-      this.clearNetwork();
-      const repaired = await this.chrome.repair();
-      this.context = repaired.context;
-      if (this.sessions) await this.sessions.rebindContext(repaired.context);
-      else { this.sessions = this.makeStore(repaired.context); await this.sessions.adoptExisting(); }
-      return { status: "switched", preference: saved, resolved, chrome: repaired.state, takeover: repaired.takeover };
-    }
     if (method === "browser.repair") {
       this.store().captureUrls?.();
       this.clearNetwork();
@@ -480,6 +481,9 @@ export class BrowserDaemon {
       return { status: "repaired", chrome: repaired.state, takeover: repaired.takeover, sessions: await this.store().list() };
     }
     if (method === "browser.reveal" || method === "browser.hide") {
+      if (this.chrome.getState()?.headless === (method === "browser.hide")) {
+        return { status: "unchanged", chrome: this.chrome.getState() };
+      }
       // Changing headless is launch-time only in Chrome - there is no live CDP toggle - so
       // this relaunches the browser. Open tabs are not lost: rebindContext() reopens every
       // tracked session at its last known URL in the new window, same as browser.repair does.
@@ -500,8 +504,19 @@ export class BrowserDaemon {
       const viewport = typeof params.viewport === "string" ? params.viewport.match(/^(\d{3,5})[x,](\d{3,5})$/) : null;
       const locale = typeof params.locale === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(params.locale) ? params.locale : undefined;
       // isolated: the second Chrome (at most one), started with the main Chrome's cookies.
-      const isolatedContext = params.isolated ? await this.isolated().context() : undefined;
+      this.store().checkOwnerLimit(params.owner);
+      const waiting = this.queue.admit(params, params.resumeTicket);
+      if (waiting) return { ...waiting, profile: this.chrome.getState()?.displayName };
+      // A waiting ticket must not launch a throwaway browser. Reserve the slot while
+      // the isolated context starts, then hand it to SessionStore synchronously.
+      let isolatedContext: BrowserContext | undefined;
+      if (params.isolated) {
+        this.startingIsolated++;
+        try { isolatedContext = await this.isolated().context(); }
+        finally { this.startingIsolated--; }
+      }
       const opened: any = await this.store().open(params.url, {
+        owner: params.owner, additional: params.additional,
         ...(isolatedContext ? { context: isolatedContext, idPrefix: "iso" } : {}),
         prepare: async (p) => {
           recordPageData(p);
@@ -525,9 +540,9 @@ export class BrowserDaemon {
         opened.isolated = { ...this.isolated().status(),
           note: "Separate Chrome with a copy of the main login (cookies). Sign-ins made here are not kept; some sites end the other login when one account is used in two browsers." };
       }
+      opened.profile = this.chrome.getState()?.displayName;
       return opened;
     }
-    if (method === "session.list") return this.store().list();
     let page = params.sessionId ? this.store().get(params.sessionId) : undefined;
     const topPage = page;
     // Pages adopted from an earlier daemon or opened as popups record what they load from here on.
@@ -954,12 +969,219 @@ export class BrowserDaemon {
   }
 
   async stop(): Promise<void> {
-    if (this.sweepTimer) clearInterval(this.sweepTimer);
     // The isolated Chrome is a throwaway: it goes with the daemon (a later daemon would not know it).
     await this.isolatedPool?.stopIfIdle(true).catch(() => {});
     await this.sessions?.saveNow().catch(() => {});
     this.clearNetwork();
-    await new Promise<void>((resolve) => this.server?.close(() => resolve()));
     await this.chrome.stop();
+  }
+}
+
+
+/** One RPC endpoint and request ledger, with a separate worker for each named profile.
+ * The daemon also handles the installation's default single-profile runtime. */
+export class BrowserDaemon extends ProfileWorker {
+  private token = "";
+  private requests = new RequestStore();
+  private server?: http.Server;
+  private sweepTimer?: NodeJS.Timeout;
+  private clientTimer?: NodeJS.Timeout;
+  private workers = new Map<string, ProfileWorker>();
+  private tasks = new Map<string, { gate: Gate; references: number }>();
+  private selection = new Gate();
+  private catalog = new ProfileCatalog(this.config);
+
+  private allWorkers() { return [this, ...this.workers.values()]; }
+
+  private worker(runtime: AppConfig) {
+    if (runtime.runtimeDir === this.config.runtimeDir) return this;
+    let worker = this.workers.get(runtime.runtimeDir);
+    if (!worker) {
+      worker = new ProfileWorker(this.config, runtime);
+      this.workers.set(runtime.runtimeDir, worker);
+    }
+    return worker;
+  }
+
+  private async restoreRunning() {
+    const instances = path.join(this.config.runtimeDir, "instances");
+    const dirs = await fs.readdir(instances).catch(() => [] as string[]);
+    const roots = [this.config.runtimeDir, ...dirs.filter(d => /^[a-f0-9]{20}$/.test(d)).map(d => path.join(instances, d))];
+    await Promise.all(roots.map(async runtimeDir => {
+      const state: ChromeRuntimeState | undefined = await fs.readFile(path.join(runtimeDir, "chrome-state.json"), "utf8")
+        .then(JSON.parse).catch(() => undefined);
+      if (!state || !await liveChromePort(state.userDataDir, this.config.cdpPort ? [state.cdpPort] : [])) return;
+      const runtime = runtimeDir === this.config.runtimeDir ? this.config : { ...this.config, runtimeDir,
+        chromeUserDataDir: state.userDataDir, chromeProfileDirectory: state.profileDirectory,
+        chromeProfileName: state.displayName, headless: state.headless, cdpPort: undefined, forceProfileTakeover: false };
+      await this.worker(runtime).syncContext();
+    }));
+  }
+
+  private async route(method: string, params: any): Promise<any> {
+    const { owner, profile } = params;
+    if (owner !== undefined && (typeof owner !== "string" || !owner.trim() || owner.length > 200)) throw refused("Invalid task owner.");
+    if (profile !== undefined && (typeof profile !== "string" || !profile.trim())) throw refused("Missing profile name.");
+    if (method === "session.wait") {
+      const worker = this.allWorkers().find(w => w.queue.has(owner, params.ticket));
+      if (!worker) throw refused("Unknown, expired or foreign queue ticket.");
+      // Never hold a Chrome or owner gate during a long poll. The release must be able to run.
+      return worker.queue.wait(owner, params.ticket, request =>
+        this.route("session.open", { ...request, resumeTicket: params.ticket }));
+    }
+    if (method === "browser.use") return this.selection.exclusive(() => this.routeReady(method, params));
+    if (method !== "session.open" && method !== "session.closeAll") return this.routeReady(method, params);
+
+    // A finish received during first-time profile import must wait for that task's pending opens.
+    const key = owner || "";
+    const entry = this.tasks.get(key) || { gate: new Gate(), references: 0 };
+    this.tasks.set(key, entry);
+    entry.references++;
+    try {
+      if (method === "session.closeAll") return await entry.gate.exclusive(() => this.routeReady(method, params));
+      return await entry.gate.shared(() => this.selection.shared(() => this.routeReady(method, params)));
+    } finally {
+      if (--entry.references === 0) this.tasks.delete(key);
+    }
+  }
+
+  private async routeReady(method: string, params: any): Promise<any> {
+    const { owner, sessionId, profile } = params;
+    if (method === "health") return { status: "ok", pid: process.pid, profiles: true, taskQueue: true };
+    if (method === "browser.profiles") {
+      const preference = await this.catalog.preference();
+      const { managed, personal } = await this.catalog.list(preference);
+      return { profiles: [...managed.map(p => ({ ...p, managed: true })), ...personal.map(p => ({ ...p, managed: false }))],
+        preference, active: this.allWorkers().map(w => w.chrome.getState()).filter(Boolean) };
+    }
+    if (method === "browser.status" || method === "session.list") {
+      const statuses = await Promise.all(this.allWorkers().map(async w => {
+        const chrome = w.chrome.getState();
+        const sessions = (await w.sessions?.list(id => !!w.sessions?.owns(id, owner)) || [])
+          .map(r => ({ ...r, profile: chrome?.displayName }));
+        return { chrome, sessions, isolated: w.isolatedPool?.status() || { running: false }, activity: w.gate.busy };
+      }));
+      const sessions = statuses.flatMap(s => s.sessions);
+      if (method === "session.list") return sessions;
+      const waiting = this.allWorkers().flatMap(w => w.queue.status(owner));
+      const active = statuses.filter(s => s.chrome || s.sessions.length);
+      return { status: "ok", ...(active.length === 1 ? active[0] : statuses[0]), sessions, instances: active, waiting };
+    }
+    if (method === "session.closeAll") {
+      const cancelled = this.allWorkers().reduce((n, w) => n + w.queue.cancel(owner), 0);
+      const results = await Promise.all(this.allWorkers().filter(w => w.sessions?.ids(owner).length).map(w => w.closeOwned(owner)));
+      const closed = results.flat();
+      return { closed, count: closed.length, cancelled };
+    }
+    if (method === "browser.use") {
+      if (this.allWorkers().some(w => w.sessions?.idleList().length || w.queue.owners().length)) throw refused("Profiles are active. Use session open --profile NAME instead.");
+      const preference = params.reset ? {} : {
+        profileName: params.profile, mode: params.mode as ProfileMode,
+        userDataDir: params.userDataDir, profileDirectory: params.profileDirectory,
+      };
+      if (params.profile && !params.userDataDir && !params.mode) {
+        const selected = await this.catalog.resolve(await this.catalog.preference(), params.profile);
+        if (selected !== this.config) {
+          preference.profileName = selected.chromeProfileName;
+          preference.userDataDir = (await this.catalog.preference()).userDataDir;
+          preference.profileDirectory = selected.chromeProfileDirectory;
+        }
+      }
+      if (!preference.profileName || preference.userDataDir || params.mode) await resolveChromeProfile(this.config, { preference });
+      const saved = await this.chrome.writePreference(preference);
+      return { status: "configured", preference: saved };
+    }
+    if (sessionId) {
+      const worker = this.allWorkers().find(w => w.sessions?.has(sessionId));
+      if (!worker && ["learning.status", "learning.finish"].includes(method)) return this.runCommand(method, params);
+      if (!worker) throw refused(`Unknown session: ${sessionId}. Open a new session with session_open. Do not restart the browser.`);
+      if (!worker.sessions!.owns(sessionId, owner)) throw refused("This session belongs to another task.");
+      if (profile !== undefined) throw refused("Use a session ID or a profile name, not both.");
+      return worker.runCommand(method, params);
+    }
+    if (method === "session.open" || profile !== undefined) {
+      const runtime = await this.catalog.resolve(await this.catalog.preference(), profile);
+      const worker = this.worker(runtime);
+      if (params.resumeTicket && !worker.queue.has(owner, params.resumeTicket)) {
+        throw refused("The requested profile changed or the ticket is no longer valid.");
+      }
+      if (runtime !== this.config && worker.runtime.chromeProfileName !== runtime.chromeProfileName) {
+        worker.runtime.chromeProfileName = runtime.chromeProfileName;
+        const state = worker.chrome.getState();
+        if (state) state.displayName = runtime.chromeProfileName!;
+      }
+      if (method === "session.open" && owner) {
+        return serial(`open:${runtime.runtimeDir}:${owner}`, async () => {
+          const existing = !params.additional && worker.sessions?.primary(owner, !!params.isolated);
+          if (!existing) return worker.runCommand(method, params);
+          if (params.resumeTicket) worker.queue.cancel(owner);
+          const result = params.url ? await worker.runCommand("page.goto", { ...params, sessionId: existing }) : {};
+          const page = worker.sessions!.get(existing);
+          return { ...result, id: existing, reused: true, url: page.url(), title: await page.title().catch(() => ""),
+            profile: worker.chrome.getState()?.displayName };
+        });
+      }
+      return worker.runCommand(method, params);
+    }
+    const live = this.allWorkers().filter(w => w.sessions?.ids(owner).length);
+    if (live.length > 1) throw refused("Specify --session or --profile to select a browser.");
+    return (live[0] || this).runCommand(method, params);
+  }
+
+  async start(): Promise<void> {
+    await ensureRuntime(this.config);
+    this.token = await ensureToken(this.config);
+    if (this.chrome.connected()) await this.syncContext();
+    else await this.restoreRunning();
+    if (!this.isolatedLauncher) await cleanupIsolatedLeftovers(this.config).catch(() => {});
+    const maintain = () => Promise.all(this.allWorkers().map(w => w.gate.exclusive(async () => {
+      await w.sweepTabs();
+      await w.releaseIdle();
+    })));
+    await maintain();
+    this.sweepTimer = setInterval(() => { void maintain().catch(error => console.warn("Tab maintenance:", error.message)); }, 60_000);
+    this.sweepTimer.unref?.();
+    // No work is queued on healthy profiles. Reap under the same gate as an explicit finish.
+    let checking = false;
+    this.clientTimer = setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try { await Promise.all(this.allWorkers().map(w => w.reapDisconnected())); }
+      catch (error: any) { console.warn("Client cleanup:", error.message); }
+      finally { checking = false; }
+    }, 5000);
+    this.clientTimer.unref();
+
+    this.server = http.createServer(async (req, res) => {
+      if (req.method === "GET" && req.url === "/health") {
+        if (req.headers["x-browserd-token"] !== this.token) return json(res, 401, { error: "unauthorized" });
+        return json(res, 200, { status: "ok", pid: process.pid, taskQueue: true, chrome: this.chrome.getState() });
+      }
+      if (req.method !== "POST" || req.url !== "/rpc") return json(res, 404, { error: "not_found" });
+      if (req.headers.authorization !== `Bearer ${this.token}`) return json(res, 401, { error: "unauthorized" });
+      try {
+        const { method, params = {}, requestId = crypto.randomUUID() } = await readJson(req);
+        const started = Date.now();
+        const result = method === "request.status"
+          ? { queriedRequestId: params.requestId, ...this.requests.status(params.requestId) }
+          : await this.requests.run(requestId, method, params, () => this.route(method, params));
+        // How long each command took, so slow steps are visible to the agent and in transcripts.
+        if (result && typeof result === "object" && !Array.isArray(result)) (result as any).durationMs = Date.now() - started;
+        const full = params.verbose || params.observe || ["page.snapshot", "page.evaluate", "page.forms", "page.list", "page.table", "page.data", "page.script", "network.stop", "page.sniffApi", "learning.notes"].includes(method);
+        json(res, 200, { ok: true, result: full ? result : compactResult(result) });
+      } catch (error: any) {
+        json(res, 200, { ok: false, execution: error.execution === "not_started" ? "not_started" : "outcome_unknown", error: error?.message || String(error), stack: process.env.WEBAGENT_DEBUG ? error?.stack : undefined });
+      }
+    });
+
+    await new Promise<void>((resolve) => this.server!.listen(this.config.port, this.config.host, resolve));
+  }
+
+  override async stop(): Promise<void> {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.clientTimer) clearInterval(this.clientTimer);
+    if (this.server) await new Promise<void>(resolve => this.server!.close(() => resolve()));
+    await Promise.all([...this.workers.values()].map(worker => worker.stop()));
+    await super.stop();
   }
 }

@@ -101,7 +101,7 @@ MCP is an **adapter to the same daemon** the CLI uses, not a second engine: targ
 
 | Group | Tools |
 | --- | --- |
-| Browser & sessions | `browser_status` · `browser_doctor` · `session_open` · `session_list` · `session_close` · `navigate` · `back` |
+| Browser & sessions | `browser_profiles` · `browser_status` · `browser_doctor` · `session_open` · `session_wait` · `session_list` · `session_close` · `session_finish` · `navigate` · `back` |
 | Look at the page | `snapshot` · `forms` · `list_items` · `smart_scroll` · `scroll` · `screenshot` · `wait_for` · `dismiss_annoyances` |
 | **Read in bulk** | `read_table` · `page_data` · `run_script` · `read_text` |
 | Act & verify | `click` · `fill` · `select` · `press` · `hover` · `verify` · `request_status` |
@@ -114,9 +114,9 @@ MCP is an **adapter to the same daemon** the CLI uses, not a second engine: targ
   - `page_data` reads the JSON the page itself loaded from its own site, plus JSON embedded in its HTML.
   - `run_script` runs a **read-only** page script to collect many values at once. Anything that could change the page or the site — clicks, typing, events, DOM edits, POST, storage, navigation, `eval` — is refused before it runs.
 - **Several agents at once.**
-  - Every session gets its own background window in one shared, signed-in Chrome.
-  - Sessions of different agents run side by side; Chrome-wide operations wait and run alone.
-  - `session_open {isolated: true}` starts at most one extra Chrome with a copy of the login.
+  - List current names with `browser_profiles`, then pass `profile` to `session_open`. Each managed profile runs independently.
+  - Agents using the same profile share login state in separate windows. Reuse the first tab with `navigate`. Request `additional: true` only for concurrent work.
+  - Call `session_finish` when done. The last task closes its managed Chrome. See [profile storage and task ownership](docs/BROWSER.md).
 - **Self-healing browser.** `browser_doctor {fix: true}` diagnoses and repairs safely:
   - it reattaches to the running Chrome, relaunches only a dead one, and clears stale locks;
   - it restores the login from backup when it is missing.

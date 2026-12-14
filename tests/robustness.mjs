@@ -53,7 +53,7 @@ test('session ids survive a daemon restart, so another agent\'s session keeps wo
   assert.equal(text.value, '/work');
 });
 
-test('idle tabs are swept, recently used ones are kept, and one tab always stays', async (t) => {
+test('idle tabs are swept, recently used ones are kept, and the last idle tab closes', async (t) => {
   const { start } = await world(t);
   const { d, call } = await start();
   const a = await call('session.open', { url: 'https://site.test/a' });
@@ -64,7 +64,7 @@ test('idle tabs are swept, recently used ones are kept, and one tab always stays
   assert.ok(closed.includes(a.id)); assert.ok(!closed.includes(b.id));
   const all = await d.sessions.sweepIdle({ idleMs: -1, maxTabs: 20, minIdleMs: 0 });
   assert.ok(all.includes(b.id));
-  assert.ok(d.context.pages().filter((p) => !p.isClosed()).length >= 1, 'Chrome keeps a tab');
+  assert.equal(d.context.pages().filter((p) => !p.isClosed()).length, 0, 'no placeholder tab');
   assert.ok(!d.sessions.idleList().some((s) => s.id === a.id || s.id === b.id));
   const gone = await call('page.snapshot', { sessionId: a.id });
   assert.match(gone.error, /Unknown session.*session_open.*Do not restart the browser/);

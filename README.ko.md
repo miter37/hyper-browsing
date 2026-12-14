@@ -100,7 +100,7 @@ MCP는 별도의 브라우저 엔진이 아니라 **CLI와 같은 데몬에 연�
 
 | 분류 | 도구 |
 | --- | --- |
-| 브라우저·세션 | `browser_status` · `browser_doctor` · `session_open` · `session_list` · `session_close` · `navigate` · `back` |
+| 브라우저·세션 | `browser_profiles` · `browser_status` · `browser_doctor` · `session_open` · `session_wait` · `session_list` · `session_close` · `session_finish` · `navigate` · `back` |
 | 페이지 관찰 | `snapshot` · `forms` · `list_items` · `smart_scroll` · `scroll` · `screenshot` · `wait_for` · `dismiss_annoyances` |
 | **대량 읽기** | `read_table` · `page_data` · `run_script` · `read_text` |
 | 조작·검증 | `click` · `fill` · `select` · `press` · `hover` · `verify` · `request_status` |
@@ -113,9 +113,9 @@ MCP는 별도의 브라우저 엔진이 아니라 **CLI와 같은 데몬에 연�
   - `page_data`는 페이지가 같은 사이트에서 받아 온 JSON과 HTML 안에 들어 있는 JSON을 읽습니다.
   - `run_script`는 **읽기 전용** 페이지 스크립트로 여러 값을 한 번에 모읍니다. 클릭, 입력, 이벤트, DOM 변경, POST, 저장소, 페이지 이동, `eval`처럼 페이지나 사이트를 바꿀 수 있는 코드는 실행 전에 거부됩니다.
 - **여러 에이전트 동시 사용**
-  - 로그인된 Chrome 하나를 함께 쓰고, 세션마다 별도 창이 뒤에서 열립니다.
-  - 서로 다른 에이전트의 세션은 동시에 실행되고, Chrome 전체에 걸리는 작업은 기다렸다가 단독으로 실행됩니다.
-  - `session_open {isolated: true}`를 주면 로그인을 복사한 두 번째 Chrome이 열립니다(최대 1개).
+  - `browser_profiles`로 현재 목록을 읽고 `session_open`의 `profile`에 이름을 지정합니다. 프로필별 Chrome은 독립적으로 실행됩니다.
+  - 같은 프로필에서는 별도 창으로 작업하고 로그인을 공유합니다. 첫 탭은 `navigate`로 재사용하며 동시 작업에만 `additional: true`를 씁니다.
+  - `session_finish`로 작업을 끝내면 마지막 작업자가 쓰던 관리 Chrome도 닫힙니다. [프로필 저장과 작업별 종료](docs/BROWSER.md)를 참고하세요.
 - **스스로 복구하는 브라우저:** `browser_doctor {fix: true}`가 안전하게 진단하고 고칩니다.
   - 실행 중인 Chrome에 다시 연결하고, 죽은 Chrome만 재시작하고, 남은 잠금을 정리합니다.
   - 로그인이 사라졌으면 백업에서 복원합니다.

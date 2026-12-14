@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { postRpc } from './rpc-transport.mjs';
+import { cliOwner, postRpc } from './rpc-transport.mjs';
 import { resolveRuntimeDir } from './runtime-home.mjs';
 
 const FALLBACK_CODE = 42;
@@ -65,9 +65,11 @@ function mapCommandToRpcBase(positionals, flags, boolFlags) {
   if (a === 'request' && b === 'status' && flags.id) return { method: 'request.status', params: { requestId: flags.id } };
 
   if (a === "health") return { method: "health", params: {} };
+  if (a === "browser" && b === "profiles") return { method: "browser.profiles", params: {} };
   if (a === "browser" && b === "status") return { method: "browser.status", params: {} };
 
-  if (a === "session" && b === "open") return { method: "session.open", params: { url: flags.url, viewport: flags.viewport, locale: flags.locale } };
+  if (a === "session" && b === "open") return { method: "session.open", params: { url: flags.url, viewport: flags.viewport, locale: flags.locale, profile: flags.profile, isolated: boolFlags.has("isolated") || undefined, additional: boolFlags.has("new-tab") || undefined } };
+  if (a === "session" && b === "wait" && flags.ticket) return { method: "session.wait", params: { ticket: flags.ticket } };
   if (a === "session" && b === "list") return { method: "session.list", params: {} };
   if (a === "session" && b === "close") {
     if (boolFlags.has("all")) return { method: "session.closeAll", params: {} };
@@ -273,6 +275,9 @@ async function main() {
   const { positionals, flags, boolFlags } = parseArgs(process.argv.slice(2));
   const rpc = mapCommandToRpc(positionals, flags, boolFlags);
   if (!rpc) process.exit(FALLBACK_CODE);
+  if (boolFlags.has("profile") || boolFlags.has("owner")) throw new Error("Missing --profile or --owner value.");
+  rpc.params.owner = cliOwner(flags.owner);
+  if (rpc.method === "session.closeAll" && !rpc.params.owner) throw new Error("Use --owner TASK for scoped cleanup or close by session ID.");
   rpc.params.verbose = boolFlags.has('verbose');
   const creds = getEndpointAndToken();
   if (!creds) {

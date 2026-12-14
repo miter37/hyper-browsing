@@ -2,13 +2,15 @@
 
 기본 작업 흐름은 [SKILL.md](../SKILL.md), 실행·참조·배치 규칙은 [실행 안내](EXECUTION.md), 자산화와 복구는 [학습 안내](LEARNING.md)를 읽습니다. JSON은 --input-file로 전달합니다.
 
+현재 프로필 목록에서 이름을 선택합니다. 같은 작업에서 같은 프로필을 다시 열면 기본 탭을 재사용합니다. 작업 ID를 제공하지 않는 환경에서는 모든 명령에 같은 `--owner TASK`를 지정합니다. [프로필과 종료 절차](BROWSER.md)를 참고하세요.
+
 ## 전체 명령
 
 ```bash
 # --- health / browser ---------------------------------------------------
 webctl health                       # daemon + Chrome status
 webctl browser status               # which Chrome profile is in use, and why
-webctl browser profiles             # every Chrome profile on this machine (index 0 = first)
+webctl browser profiles             # refresh the current names and directories
 webctl browser use --profile "Profile 1"   # pin a specific profile by name or directory
 webctl browser use --auto           # back to the default: the first profile
 webctl browser repair               # restart Chrome and reconnect after a crash
@@ -16,10 +18,11 @@ webctl browser reveal               # open a visible window (login/CAPTCHA/help 
 webctl browser hide                 # back to headless (the default)
 
 # --- sessions -----------------------------------------------------------
-webctl session open [--url URL] [--viewport 1440x900] [--locale en-US]   # headless window is 1440x900 by default
+webctl session open [--profile NAME] [--owner TASK] [--new-tab] [--url URL] [--viewport 1440x900] [--locale en-US]   # headless window is 1440x900 by default
 webctl session list
+webctl session wait --ticket TICKET  # continue a queued open with the same owner
 webctl session close --session ID
-webctl session close --all           # close every open tab (cleanup sweep)
+webctl session close --all           # close all tabs of this task across profiles
 
 # --- look at the page (read-only, always safe) --------------------------
 webctl snapshot --session ID [--save] [--query "검색어"] [--limit N]   # live DOM elements (incl. shadow DOM); --query searches the whole page, best matches first

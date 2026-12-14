@@ -273,7 +273,7 @@ await test('concurrent start() calls do not race-kill each other', async () => {
 });
 
 await test('without a pinned port Chrome picks its own (port 0) and the manager attaches where it announces', async () => {
-  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({webSocketDebuggerUrl:'ws://announced'}));});
+  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({webSocketDebuggerUrl:'ws://announced/devtools/browser/x'}));});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;
   const rt=path.join(tmp,'rt-port0');const ud=path.join(rt,'profile');await fs.mkdir(ud,{recursive:true});
   await fs.writeFile(path.join(ud,'DevToolsActivePort'),'1\n/stale');
@@ -289,7 +289,7 @@ await test('without a pinned port Chrome picks its own (port 0) and the manager 
 });
 
 await test('a running Chrome is found by DevToolsActivePort when chrome-state.json is gone, and is not restarted', async () => {
-  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({webSocketDebuggerUrl:'ws://running'}));});
+  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({webSocketDebuggerUrl:'ws://running/devtools/browser/x'}));});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;
   const rt=path.join(tmp,'rt-rediscover');await fs.mkdir(rt,{recursive:true});
   const cfg=config(rt,{cdpPort:undefined});

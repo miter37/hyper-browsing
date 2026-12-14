@@ -81,10 +81,11 @@ Daemon/session:
   webctl browser use (--profile NAME | --auto | --managed | --real | --user-data-dir DIR)
   webctl browser reveal               # open a visible Chrome window (for login/CAPTCHA/help)
   webctl browser hide                 # go back to headless (the default)
-  webctl session open [--url URL] [--viewport 1440x900] [--locale en-US] [--isolated]
+  webctl session open [--profile NAME] [--owner TASK] [--new-tab] [--url URL] [--viewport 1440x900] [--locale en-US] [--isolated]
+  webctl session wait --ticket TICKET
   webctl session list
   webctl session close --session ID
-  webctl session close --all           # close every open tab (cleanup sweep)
+  webctl session close --all           # close only this task’s tabs across profiles
 
 Discovery primitives (same browser session):
   webctl snapshot --session ID [--save] [--query TEXT] [--limit N]
@@ -151,12 +152,14 @@ async function main() {
   const [a, b, c] = argv;
   if (!a || a === "help" || a === "--help" || a === "-h") return help();
 
+  if (boolFlag("profile") && (!flag("profile") || flag("profile")!.startsWith("--"))) throw new Error("Missing --profile value.");
+  const scope = { profile: flag("profile"), sessionId: flag("session") };
   if (a === "health") return print(await client.call("health"));
   if (a === "browser" && b === "status") return print(await client.call("browser.status"));
-  if (a === "browser" && b === "doctor") return print(await client.call("browser.doctor", { fix: argv.includes("--fix") }));
-  if (a === "browser" && b === "repair") return print(await client.call("browser.repair"));
-  if (a === "browser" && b === "reveal") return print(await client.call("browser.reveal"));
-  if (a === "browser" && b === "hide") return print(await client.call("browser.hide"));
+  if (a === "browser" && b === "doctor") return print(await client.call("browser.doctor", { ...scope, fix: argv.includes("--fix") }));
+  if (a === "browser" && b === "repair") return print(await client.call("browser.repair", scope));
+  if (a === "browser" && b === "reveal") return print(await client.call("browser.reveal", scope));
+  if (a === "browser" && b === "hide") return print(await client.call("browser.hide", scope));
   if (a === "browser" && b === "profiles") return print(await client.call("browser.profiles"));
   if (a === "browser" && b === "use") {
     // --auto clears any pinned profile and goes back to "first profile, best available mode".
@@ -172,7 +175,8 @@ async function main() {
     }));
   }
 
-  if (a === "session" && b === "open") return print(await client.call("session.open", { url: flag("url"), viewport: flag("viewport"), locale: flag("locale"), isolated: argv.includes("--isolated") || undefined }));
+  if (a === "session" && b === "open") return print(await client.call("session.open", { profile: flag("profile"), additional: boolFlag("new-tab") || undefined, url: flag("url"), viewport: flag("viewport"), locale: flag("locale"), isolated: argv.includes("--isolated") || undefined }));
+  if (a === "session" && b === "wait") return print(await client.call("session.wait", { ticket: required("ticket") }));
   if (a === "session" && b === "list") return print(await client.call("session.list"));
   if (a === "session" && b === "close" && boolFlag("all")) return print(await client.call("session.closeAll"));
   if (a === "session" && b === "close") return print(await client.call("session.close", { sessionId: required("session") }));

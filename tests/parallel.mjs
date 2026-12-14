@@ -120,6 +120,6 @@ test('isolated sessions: one extra Chrome at most, with the main login, untouche
   assert.equal(status.isolated.running, true);
   await call('session.close', { sessionId: x.id }); await call('session.close', { sessionId: y.id });
   assert.ok(status.activity && typeof status.activity.sessionsRunning === 'number');
-  assert.equal(await d.isolatedPool.stopIfIdle(true), true); assert.equal(stops, 1);
+  assert.equal(d.isolatedPool.status().running, false); assert.equal(stops, 1);
   assert.equal((await call('browser.status', {})).isolated.running, false);
 });

@@ -91,7 +91,7 @@ test('batch preflight rejects submit and non-input commands before any mutation'
 test('actual daemon exposes refs, batch, compact details and duplicate-request protection',async t=>{
   const {c,page}=await fixture(t,'<label>Name<input id="name"></label><button onclick="window.count=(window.count||0)+1">Count</button>');
   const daemon=new BrowserDaemon({...c,port:0});
-  daemon.chrome={start:async()=>({context:page.context()}),ensureConnected:async()=>page.context(),getState:()=>({}),stop:async()=>{}};
+  daemon.chrome={connected:()=>true,start:async()=>({context:page.context()}),ensureConnected:async()=>page.context(),getState:()=>({}),stop:async()=>{}};
   await daemon.start();t.after(()=>daemon.stop());
   const endpoint=`http://127.0.0.1:${daemon.server.address().port}`;const token=await fs.readFile(path.join(c.runtimeDir,'browserd.token'),'utf8');
   const sessions=await daemon.sessions.list();const sessionId=sessions[0].id;
