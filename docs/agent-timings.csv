@@ -1,0 +1,6 @@
+task,hyper_browsing_ms,playwright_ms,hyper_browsing_verified,playwright_verified
+"On https://news.ycombinator.com/news return the first 5 ranked story titles in order with their displayed point counts.",25015,11895,true,true
+"On https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population read the main table. Return the first five numbered countries with their population counts in order. Exclude the World row.",20011,15563,true,true
+"On https://github.com/microsoft/playwright return the About description, license name and the first three visible folder names in the repository file list in order.",21940,12476,true,true
+"On https://www.airbnb.com/?locale=en use the search UI (not direct results URLs or APIs) to choose Osaka, Japan, June 7-11 2027, 2 adults and 1 child. Return evidence of the chosen city, dates and counts from the completed form. Stop before clicking Search. Do not book or sign in. Stop for any challenge.",81426,222804,true,true
+"On https://www.airbnb.com/?locale=en use the search UI (not direct results URLs or APIs) to choose Osaka, Japan, June 14-18 2027, 2 adults and 1 child. Return evidence of the chosen city, dates and counts from the completed form. Stop before clicking Search. Do not book or sign in. Stop for any challenge.",74157,67711,true,true

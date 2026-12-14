@@ -8,6 +8,14 @@ MCP 클라이언트, 터미널, [에이전트 스킬](SKILL.md)에서 사용할 
 
 [![CI](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml/badge.svg)](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml) [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d)](package.json) [![MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
+### 탭 하나로 Airbnb 숙소 찾기 · 사이트 기억 끔
+
+![Chrome에서 Airbnb 오사카를 검색하고 달력을 네 달 넘겨 5월 10~14일을 선택한 뒤 성인 2명과 아동 1명을 설정하고 지도에서 숙소를 확인하는 장면](assets/airbnb-search.gif)
+
+[고화질 MP4로 보기 · 30fps](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [에이전트 소요 시간 비교](#에이전트-소요-시간)
+
+**달력을 네 달 넘기고 두 날짜를 확인하기까지 4.46초**가 걸렸습니다. `select_dates`를 한 번 호출해 체크인과 체크아웃을 모두 처리했습니다. 사이트 기억과 학습을 끄고 MCP 명령을 스크립트로 실행해, 첫 화면이 로드된 뒤부터 검색 결과가 뜰 때까지 원속도로 녹화했습니다. 예약은 진행하지 않았습니다.
+
 > **이렇게 요청해 보세요**
 >
 > “업무용 프로필로 호텔 세 곳을 비교해 줘. 각 사이트의 결과 화면에서 날짜와 투숙 인원을 확인하고 총액을 표로 정리해 줘. 예약은 진행하지 말고 작업한 탭은 모두 닫아 줘.”
@@ -79,8 +87,35 @@ node bin/hyper-browsing.mjs session close --owner demo --all
 
 [CLI 명령 참조](docs/COMMANDS.md) · [실행 방식](docs/EXECUTION.md) · [결과 검증](docs/VERIFICATION.md)
 
+## 에이전트 소요 시간
+
+*자체 측정 · 2026년 12월*
+
+**두 에이전트 모두 다섯 과제를 완료했습니다.** 첫 Airbnb 입력은 Hyper-Browsing이 **81.4초** 만에 마쳤습니다. 날짜를 바꿔 다시 입력할 때와 단순 조회 세 건에서는 Playwright가 더 빨랐습니다.
+
+| 과제 | Hyper-Browsing CLI | Playwright 단독 |
+| --- | ---: | ---: |
+| Airbnb · 오사카 6월 7~11일 | **81.4초** | 222.8초¹ |
+| Airbnb · 재측정 6월 14~18일 | 74.2초 | **67.7초** |
+| Hacker News · 상위 5개 글 제목과 점수 | 25.0초 | **11.9초** |
+| 위키백과 · 인구 순위 상위 5개국과 인구수 | 20.0초 | **15.6초** |
+| GitHub · Playwright 소개, 라이선스, 첫 폴더 3개 | 21.9초 | **12.5초** |
+
+¹ 첫 Playwright 기록에는 Windows 터미널 오류, 실행 도구 교체, 파일 잠금 충돌, 화면 요소를 찾기 위한 30초 대기가 포함됐습니다. 두 번째에는 양쪽 모두 기존 도구와 앞서 익힌 조작법을 활용했습니다. 두 번 모두 날짜, 성인 2명, 아동 1명을 입력하고 화면에서 확인한 뒤 검색 직전에 멈췄습니다.
+
 <details>
-<summary>CLI 사용 예시 두 편 보기</summary>
+<summary>자체 측정 방법 · 2026년 12월</summary>
+
+에이전트 두 개에 동일한 모델(GPT-6.1 Sol, 추론 강도 높음)을 지정하고 같은 Windows PC에서 화면을 띄우지 않는 Chrome을 사용했습니다. 한쪽은 사이트 기억과 학습을 끈 Hyper-Browsing CLI만, 다른 쪽은 스킬 없이 Playwright 1.63.0만 사용했습니다. 과제 공개 전 Playwright 쪽은 페이지를 열고 본문을 출력하는 도구를, CLI 쪽은 환경과 작업 소유자를 설정하는 도구를 준비했습니다.
+
+표의 각 행은 한쪽당 한 번씩 측정한 결과입니다. Chrome을 열기 전 과제를 공개한 순간부터 답안을 제출할 때까지의 시간에 추론, 도구 호출, 재시도, 네트워크 대기가 포함됩니다. 양쪽 답안과 화면에서 확인한 내용을 대조했습니다. 실행마다 PC 부하와 준비 상태에 차이가 있었습니다. 위의 5월 시연은 별도로 스크립트를 실행해 녹화했습니다.
+
+[과제 원문과 밀리초 단위 기록](docs/agent-timings.csv)
+
+</details>
+
+<details>
+<summary>이전 버전 CLI 시연 · Airbnb와 Investing.com</summary>
 
 **Airbnb에서 저장한 절차 재사용하기**
 

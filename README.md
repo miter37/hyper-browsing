@@ -8,6 +8,14 @@ Connect an agent over MCP, run a command from the terminal, or load the [agent s
 
 [![CI](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml/badge.svg)](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml) [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d)](package.json) [![MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
+### Airbnb in one tab · Site memory off
+
+![Chrome searches Osaka on Airbnb, advances the calendar four months, selects May 10–14, adds two adults and one child, and displays stays on a map](assets/airbnb-search.gif)
+
+[Watch the MP4 at 30 fps](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [Agent timing comparison](#agent-timings)
+
+**Four month advances and two dates in 4.46 seconds.** One `select_dates` call moved the calendar and verified both dates. The full recording shows a scripted MCP run at 1× from the loaded homepage to the results, with site memory and learning disabled. No reservation was made.
+
 > **Try asking**
 >
 > “Use my work profile to compare three hotels. Check the dates and guest count on each results page. Return a table with the total prices, stop before booking, and close your tabs.”
@@ -79,8 +87,35 @@ For shell agents, [SKILL.md](SKILL.md) describes the workflow using `./bin/webct
 
 [CLI reference](docs/COMMANDS.md) · [Execution model](docs/EXECUTION.md) · [Verification](docs/VERIFICATION.md)
 
+## Agent timings
+
+*In-house comparison · December 2026*
+
+**Both agents completed all five tasks.** Hyper-Browsing finished the first Airbnb form in **81.4 s**. Plain Playwright was faster on the repeat and on all three lookups.
+
+| Task | Hyper-Browsing CLI | Plain Playwright |
+| --- | ---: | ---: |
+| Airbnb · Osaka, June 7–11 | **81.4 s** | 222.8 s¹ |
+| Airbnb · repeat, June 14–18 | 74.2 s | **67.7 s** |
+| Hacker News · first five titles and scores | 25.0 s | **11.9 s** |
+| Wikipedia · first five countries and populations | 20.0 s | **15.6 s** |
+| GitHub · Playwright description, license and first three folders | 21.9 s | **12.5 s** |
+
+¹ The first Playwright run included a Windows terminal error, a change of helper, file contention and a 30-second locator timeout. On the repeat, both agents reused their helpers and prior experience. Both verified the dates, two adults and one child on the form and stopped before Search.
+
 <details>
-<summary>Watch two recorded CLI examples</summary>
+<summary>How we measured · self-reported, December 2026</summary>
+
+Two independent agents used the same model (GPT-6.1 Sol, high reasoning), Windows machine and headless Chrome. One used the Hyper-Browsing CLI with site memory and learning off. The other used Playwright 1.63.0 directly, with no skills. Each could prepare a generic helper before seeing the tasks. Playwright's helper opened a page and printed its visible text. The CLI wrapper set the environment and task owner.
+
+Each row represents one attempt per agent. We started the clock when the agent received the task, before Chrome opened, and stopped it when the agent submitted its answer. Times include reasoning, tool calls, retries and network waits. We checked answers against each other and the reported page evidence. Machine load and setup differed between runs. The scripted May recording above is separate.
+
+[Task prompts and elapsed milliseconds](docs/agent-timings.csv)
+
+</details>
+
+<details>
+<summary>Earlier CLI recordings · Airbnb and Investing.com</summary>
 
 **Reusing a saved procedure on Airbnb**
 
