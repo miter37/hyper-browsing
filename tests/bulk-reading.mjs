@@ -73,7 +73,7 @@ async function world(t) {
     if (r.rpcOk === false && r.result?.error) throw new Error(r.result.error);
     return r.result;
   };
-  return { call, tool: (name, args) => runTool(name, args, call) };
+  return { call, current: () => context.pages().find(p => p.url().startsWith('https://site.test/')), tool: (name, args) => runTool(name, args, call) };
 }
 const rows = (r) => r.tsv.split('\n');
 
@@ -173,4 +173,124 @@ test('read_text reads long text in parts; snapshot lists content frames and only
   const snap = await tool('snapshot', { sessionId });
   assert.deepEqual(snap.snapshot.frames.map((f) => f.frame), ['content']);
   assert.equal(snap.snapshot.adFrames, 2, 'an ad-server frame and a third-party banner-sized frame');
+});
+
+test('deep list paging slices in the document and cannot repeat an exhausted offset', async t => {
+  const { tool, current } = await world(t);
+  const { sessionId } = await tool('session_open', { url: 'https://site.test/feed' });
+  await current().setContent('<main id="feed">' + Array.from({ length: 1223 }, (_, i) =>
+    `<a style="display:block" href="/item/${i}">Product ${i}</a>`).join('') + '</main>');
+  const args = { sessionId, selector: '#feed', limit: 20 };
+  const first = await tool('list_items', { ...args, offset: 198 });
+  assert.equal(first.items[0].title, 'Product 198');
+  assert.equal(first.nextOffset, 218);
+  const last = await tool('list_items', { ...args, offset: 1220 });
+  assert.deepEqual(last.items.map(i => i.title), ['Product 1220', 'Product 1221', 'Product 1222']);
+  assert.equal(last.nextOffset, undefined);
+  const exhausted = await tool('list_items', { ...args, offset: 1223 });
+  assert.deepEqual(exhausted.items, []);
+  assert.equal(exhausted.nextOffset, undefined);
+  const filtered = await tool('list_items', { ...args, query: 'Product 12', offset: 1 });
+  assert.equal(filtered.items[0].title, 'Product 120');
+});
+
+test('nested virtual list keeps overlapping rows, reports real edges and never scrolls an unrelated container', async t => {
+  const { tool, current } = await world(t);
+  const { sessionId } = await tool('session_open', { url: 'https://site.test/feed' });
+  await current().setContent(`<div id="feed" style="overflow:auto;height:100px"><div style="height:300px">
+    <section style="position:sticky;top:0"></section></div></div><div></div>
+    <script>
+      const feed = document.getElementById('feed');
+      function render() {
+        const first = Math.floor(feed.scrollTop / 20);
+        document.querySelector('section').innerHTML = Array.from({length:5}, (_, i) =>
+          '<a style="display:block;height:20px" href="/row/' + (first+i) + '">Row ' + (first+i) + '</a>').join('');
+      }
+      feed.onscroll = render;
+      render();
+    </script>`);
+  const wrong = await tool('scroll', { sessionId, selector: 'div' });
+  assert.equal(wrong.reason, 'ambiguous');
+  assert.equal((await tool('scroll', { sessionId, selector: '#missing' })).reason, 'no_match');
+  const read = await tool('smart_scroll', { sessionId, selector: '#feed', rounds: 7 });
+  assert.equal(read.stopReason, 'edge', JSON.stringify(read));
+  assert.deepEqual(read.items.map(i => i.title), Array.from({ length: 15 }, (_, i) => 'Row ' + i));
+  const edge = await tool('scroll', { sessionId, selector: '#feed' });
+  assert.equal(edge.totalDistance, 0);
+  assert.equal(edge.scrolled, false);
+  const up = await tool('scroll', { sessionId, selector: '#feed', direction: 'up', distance: 800 });
+  assert.equal(up.totalDistance, 200);
+  assert.equal(up.atEdge, true);
+});
+
+test('duplicate frames have distinct, expiring document keys and ambiguous actions are refused', async t => {
+  const { tool, current } = await world(t);
+  const { sessionId } = await tool('session_open', { url: 'https://site.test/twins' });
+  await current().setContent(['Left','Right'].map(title =>
+    `<iframe title="${title}" name="widget" srcdoc="<p>${title}</p><input>"></iframe>`).join(''));
+  const refused = await tool('fill', { sessionId, frame: 'widget', locator: { css: 'input' }, value: 'wrong' });
+  assert.equal(refused.reason, 'ambiguous_frame');
+  assert.equal(refused.execution, 'not_started');
+  const { frames } = (await tool('snapshot', { sessionId })).snapshot;
+  assert.equal(new Set(frames.map(f => f.frame)).size, 2);
+  const frame = frames.find(f => f.title === 'Right').frame;
+  assert.equal((await tool('read_text', { sessionId, frame, locator: { css: 'p' } })).value, 'Right');
+  const left = frames.find(f => f.title === 'Left').frame;
+  const rightInput = (await tool('snapshot', { sessionId, frame })).snapshot.elements.find(e => e.tag === 'input');
+  assert.ok(rightInput?.ref);
+  assert.equal((await tool('fill', { sessionId, frame: left, ref: rightInput.ref, value: 'wrong' })).reason, 'stale_ref');
+  await current().frames()[2].goto('https://site.test/frame');
+  const stale = await tool('snapshot', { sessionId, frame });
+  assert.equal(stale.reason, 'no_frame');
+  assert.equal(stale.headedFallback, undefined);
+});
+
+test('wait_for considers every match and verify requires sustained evidence without replaying an action', async t => {
+  const { tool, current } = await world(t);
+  const { sessionId } = await tool('session_open', { url: 'https://site.test/async' });
+  const page = current();
+  await page.setContent('<main><span hidden>Fetching</span><span>Fetching</span><button>Apply</button><h1>Old</h1></main>');
+  const wait = state => tool('wait_for', { sessionId, text: 'Fetching', state, timeoutMs: 300 });
+  assert.equal((await wait('visible')).satisfied, true);
+  assert.equal((await wait('hidden')).reason, 'wait_timeout');
+  await page.locator('span').last().evaluate(el => el.remove());
+  assert.equal((await wait('hidden')).satisfied, true);
+  assert.equal((await wait('detached')).satisfied, false);
+  const checks = [{ type: 'element', target: { locator: { css: 'h1' } }, read: 'text', op: 'equals', expected: 'Ready' }];
+  const verify = input => tool('verify', { sessionId, input: { checks, ...input } });
+  assert.equal((await verify({})).outcome, 'NOT_APPLIED');
+  assert.equal((await verify({ stableMs: 500 })).reason, 'invalid_verification');
+  await page.evaluate(() => {
+    const h = document.querySelector('h1');
+    h.textContent = 'Ready';
+    setTimeout(() => h.textContent = 'Old', 120);
+  });
+  const unstable = await verify({ waitMs: 700, stableMs: 400 });
+  assert.equal(unstable.outcome, 'UNKNOWN');
+  assert.equal(unstable.reason, 'verification_timeout');
+  await page.evaluate(() => setTimeout(() => document.querySelector('h1').textContent = 'Ready', 200));
+  const result = await verify({ waitMs: 4000, stableMs: 250 });
+  assert.equal(result.outcome, 'APPLIED', JSON.stringify(result));
+  assert.ok(result.attempts >= 2 && result.elapsedMs >= 250);
+});
+
+test('MCP selects observed dates through the daemon and reconciles actual totals without currency guesses', async t => {
+  const { tool, current } = await world(t);
+  const { sessionId } = await tool('session_open',{url:'https://site.test/reservation'});
+  await current().setContent('<input type=date aria-label="Arrival"><input type=date aria-label="Departure"><output>합계 ₩12,500</output>');
+  const snap = await tool('snapshot',{sessionId});
+  const arrival=snap.snapshot.elements.find(e=>e.name==='Arrival');
+  assert.ok(arrival?.ref);
+  const range = await tool('select_dates',{sessionId,start:'2030-02-01',end:'2030-02-13',startField:{ref:arrival.ref},endField:{label:'Departure'}});
+  assert.equal(range.outcome,'APPLIED',JSON.stringify(range));
+  const verify = (currency,minor) => tool('verify',{sessionId,input:{checks:[{
+    type:'total',target:{locator:{css:'output'}},currency,parts:[{minor,quantity:2},{minor:500}],
+  }]}});
+  assert.equal((await verify('KRW',6000)).outcome,'APPLIED');
+  assert.equal((await verify('KRW',5900)).outcome,'NOT_APPLIED');
+  assert.equal((await verify('JPY',6000)).outcome,'UNKNOWN');
+  await current().locator('output').evaluate(el=>el.textContent='USD 125.00');
+  assert.equal((await verify('USD',6000)).outcome,'APPLIED');
+  await current().locator('output').evaluate(el=>el.textContent='USD 125.00 / USD 99.00');
+  assert.equal((await verify('USD',6000)).outcome,'UNKNOWN');
 });

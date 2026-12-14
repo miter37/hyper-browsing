@@ -113,6 +113,9 @@ test("named Chrome profiles, task reuse, concurrent windows and final shutdown",
     assert.ok(!w.context.pages().some(p=>p.url()==="about:blank"));
   }
   assert.notEqual(a.id,b.id);
+  const display = live.find(w => w.sessions.has(a.id)).chrome.getState().headless ? "hide" : "reveal";
+  assert.equal((await rpc("A","browser." + display,{sessionId:a.id})).status,"unchanged");
+  await assert.rejects(rpc("A", display === "hide" ? "browser.reveal" : "browser.hide", {sessionId:a.id}), /Another task/);
   // Saturate only this profile. Two waiters compete for the next slot while an unrelated
   // profile continues. No close, wait or session cleanup may hold the other side's gate.
   const maxTabs = DEFAULT_SWEEP.maxTabs;
@@ -149,7 +152,7 @@ test("named Chrome profiles, task reuse, concurrent windows and final shutdown",
     DEFAULT_SWEEP.maxTabs = maxTabs;
   }
   await assert.rejects(rpc("A","session.close",{sessionId:b.id}), /another task/);
-  await assert.rejects(rpc("A","browser.hide",{sessionId:a.id}), /Another task/);
+  await assert.rejects(rpc("A","browser.repair",{sessionId:a.id}), /Another task/);
   const [repeat,next] = await Promise.all([open("A","Default","/again"),open("A","Work","/next")]);
   assert.equal(repeat.id,a.id);
   assert.equal(next.id,a.id);
@@ -190,4 +193,23 @@ test("named Chrome profiles, task reuse, concurrent windows and final shutdown",
   assert.equal((await rpc("A","browser.status")).instances.length,0);
   for (const pid of pids) assert.throws(()=>process.kill(pid,0));
   assert.equal(await fs.readFile(path.join(root,"Local State"),"utf8"),state);
+});
+
+test("fast CLI scopes reads and actions to the chosen frame", () => {
+  const frame = "@frame-example";
+  const flags = { session: "s", frame, selector: "#panel", offset: "250" };
+  const list = mapCommandToRpc(["list"], flags, new Set());
+  assert.equal(list.params.offset, "250");
+  assert.equal(list.params.selector, "#panel");
+  for (const command of ["list", "snapshot", "wait-for", "verify", "scroll", "click"]) {
+    assert.equal(mapCommandToRpc([command], { ...flags, css: "button" }, new Set()).params.frame, frame);
+  }
+  assert.throws(() => mapCommandToRpc(["snapshot"], {}, new Set(["frame"])), /Missing --frame/);
+  assert.throws(() => mapCommandToRpc(["session", "open"], flags, new Set()), /does not accept --frame/);
+});
+
+test("a missing close acknowledgement cannot hold the profile indefinitely", async () => {
+  const { closeWithin } = await import("../src/browserd/close-timeout.ts");
+  await assert.rejects(closeWithin(new Promise(() => {}), 20), /timed out/);
+  assert.equal(await closeWithin(Promise.resolve("closed")), "closed");
 });

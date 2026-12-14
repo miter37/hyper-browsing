@@ -1,4 +1,4 @@
-import { waitBeforeInput } from '../engine/input-pacing';
+import { pacedInput, checkPage } from '../engine/input-pacing';
 import type { Page } from "playwright";
 import { captureSnapshot, type PageSnapshot, type SnapshotElement } from "./snapshot";
 import { DEEP_WALK_JS, settle } from "../engine/page-state";
@@ -90,6 +90,22 @@ const OVERLAY_SCAN_SCRIPT = `(forceHide) => {
       const inert = box.width * box.height < 1 || style.opacity === "0" || style.visibility === "hidden" || style.pointerEvents === "none";
       if (inert && !forceHide) continue;
       if (forceHide || consent) {
+        // Some consent managers mount a separate full-screen shield beside the banner.
+        // Only hide a decorative sibling owned by this consent container.
+        const owner = el.parentElement;
+        if (consent && owner && owner !== document.body && /cookie|consent|gdpr/i.test(owner.id + " " + owner.className)) {
+          for (const layer of owner.children) {
+            if (layer === el || !(layer instanceof HTMLDivElement) || layer.childElementCount ||
+                layer.textContent.trim() || layer.matches('[role],[tabindex],[aria-label]') ||
+                !/backdrop|dark-filter|scrim/i.test(layer.className)) continue;
+            const bounds = layer.getBoundingClientRect();
+            if (getComputedStyle(layer).position === "fixed" && bounds.left <= 0 && bounds.top <= 0 &&
+                bounds.right >= document.documentElement.clientWidth && bounds.bottom >= document.documentElement.clientHeight) {
+              layer.style.display = "none";
+              hidden++;
+            }
+          }
+        }
         el.style.display = "none";
         hidden++;
       } else {
@@ -112,6 +128,7 @@ const OVERLAY_SCAN_SCRIPT = `(forceHide) => {
  * Keyword-matched overlays are hidden only when they show consent text, or with forceHide; otherwise reported.
  */
 export async function dismissAnnoyances(page: Page, options: { forceHide?: boolean; fast?: boolean } = {}): Promise<AnnoyanceResult> {
+  await checkPage(page);
   const actions: string[] = [];
 
   // Pass 1: mark evidence-backed consent / close buttons in the page, then click them with real input.
@@ -122,11 +139,10 @@ export async function dismissAnnoyances(page: Page, options: { forceHide?: boole
   for (const c of found.clicks) {
     const el = page.locator(`[${DISMISS_MARK}="${c.id}"]`).first();
     if (!(await el.isVisible().catch(() => false))) continue; // an earlier click already closed it
-    // fast: a popup that opened by itself is closed at once, the way a person swats it away.
-    if (options.fast) await page.waitForTimeout(120 + Math.floor(Math.random() * 180));
-    else await waitBeforeInput();
-    if (!(await el.isVisible().catch(() => false))) continue;
-    const ok = await el.click({ force: true, timeout: 500 }).then(() => true).catch(() => false);
+    const ok = await pacedInput(page, async () => {
+      if (!(await el.isVisible())) return false;
+      return el.click({ timeout: 500 }).then(() => true).catch(() => false);
+    });
     if (ok) {
       actions.push(`Clicked: ${c.what}`);
       await page.waitForTimeout(options.fast ? 150 : 300);
@@ -264,7 +280,8 @@ export interface ListItem { title?: string; href?: string; text: string }
 
 // Page script for listItems: the largest run of same-shaped siblings that each hold a link or a heading
 // (result cards, table rows, list items), read item by item. Walks open shadow roots.
-const LIST_SCRIPT = `(opts) => {
+const LIST_SCRIPT = `(roots, opts) => {
+  if (roots.length !== 1) return { ok: false, reason: roots.length ? "ambiguous" : "no_match", execution: "not_started" };
   ${DEEP_WALK_JS}
   function clean(s) { return (s || "").replace(/\\s+/g, " ").trim(); }
   function shown(el) {
@@ -278,12 +295,12 @@ const LIST_SCRIPT = `(opts) => {
   // Items may be web components whose content lives in their own shadow root.
   // An item is a unit: one element, or the sibling rows that together form one record.
   function q(u, sel) {
-    for (const k of u) { const hit = k.querySelector(sel) || (k.shadowRoot ? k.shadowRoot.querySelector(sel) : null); if (hit) return hit; }
+    for (const k of u) { const hit = k.matches(sel) ? k : k.querySelector(sel) || (k.shadowRoot ? k.shadowRoot.querySelector(sel) : null); if (hit) return hit; }
     return null;
   }
   function links(u) {
     const out = [];
-    for (const k of u) { out.push(...k.querySelectorAll("a[href]")); if (k.shadowRoot) out.push(...k.shadowRoot.querySelectorAll("a[href]")); }
+    for (const k of u) { if (k.matches("a[href]")) out.push(k); out.push(...k.querySelectorAll("a[href]")); if (k.shadowRoot) out.push(...k.shadowRoot.querySelectorAll("a[href]")); }
     return out;
   }
   // The accessible name a screen reader gives the item: heading, then the main link's name, then the card's.
@@ -371,13 +388,13 @@ const LIST_SCRIPT = `(opts) => {
       const weight = (inMain ? 2 : 1) * (distinctLinks >= 0.8 ? 1.5 : 1);
       groups.push({ el, items, score: ((query ? hits * 100 : 0) + items.length * Math.min(textLen, 400)) * weight });
     }
-  });
+  }, undefined, roots[0]);
   groups.sort((a, b) => b.score - a.score);
-  if (!groups.length) return { found: false };
+  if (!groups.length) return { found: false, observationComplete: walkDiagnostics.complete };
   const g = groups[0];
   // With a query, return only the items that hold it (the group was already chosen for holding it).
   const kept = query ? g.items.filter((k) => textOf(k).toLowerCase().includes(query)) : g.items;
-  const items = kept.slice(0, opts.limit).map((k) => {
+  const items = kept.slice(opts.offset, opts.offset + opts.limit).map((k) => {
     const h = headingOf(k);
     // Without a heading, an icon-only first link (vote arrow, thumbnail) is not the item's title link.
     const all = links(k);
@@ -395,15 +412,46 @@ const LIST_SCRIPT = `(opts) => {
     found: true,
     container: c.tagName.toLowerCase() + (c.id ? "#" + c.id : "") + (c.classList.length ? "." + Array.from(c.classList).slice(0, 2).join(".") : ""),
     total: kept.length,
+    offset: opts.offset,
+    nextOffset: opts.offset + items.length < kept.length ? opts.offset + items.length : undefined,
+    observationComplete: walkDiagnostics.complete,
     items,
     otherGroups: groups.length - 1,
   };
 }`;
 
+interface ListResult {
+  found?: boolean;
+  total?: number;
+  items?: { title?: string; href?: string; text: string }[];
+  offset?: number;
+  nextOffset?: number;
+  observationComplete?: boolean;
+  container?: string;
+  otherGroups?: number;
+  ok?: boolean;
+  reason?: string;
+  execution?: string;
+  hint?: string;
+}
+
 /** Reads a repeated list (search results, cards, rows) as items: {title, href, text}. */
-export async function listItems(page: Page, options: { query?: string; limit?: number } = {}) {
-  const opts = JSON.stringify({ query: options.query || "", limit: Math.max(1, Math.min(Number(options.limit) || 10, 200)) });
-  return page.evaluate(`(${LIST_SCRIPT})(${opts})`);
+export async function listItems(page: Page, options: { query?: string; limit?: number; offset?: number; selector?: string } = {}): Promise<ListResult> {
+  const offset = options.offset ?? 0;
+  if (!Number.isSafeInteger(offset) || offset < 0) return { ok: false, reason: "invalid_target", execution: "not_started", hint: "Use a non-negative integer offset." };
+  const limit = Math.max(1, Math.min(Math.trunc(Number(options.limit) || 10), 200));
+  const opts = { query: options.query || "", offset, limit };
+  if (options.selector) {
+    // A string passed directly to evaluateAll is evaluated as an expression, not invoked on the matches.
+    type Reader = (roots: Element[], options: typeof opts) => ListResult;
+    const reader = await page.evaluateHandle<Reader>(`(${LIST_SCRIPT})`);
+    try {
+      return await page.locator(options.selector).evaluateAll((roots, args) => args.reader(roots, args.opts), { reader, opts });
+    } finally {
+      await reader.dispose().catch(() => {});
+    }
+  }
+  return page.evaluate<ListResult>(`(${LIST_SCRIPT})([document.documentElement], ${JSON.stringify(opts)})`);
 }
 
 export interface SnapshotDiff {
@@ -541,65 +589,66 @@ export async function waitForIdle(page: Page, timeoutMs = 10000, minQuietMs = 50
   return { settled: quiet.settled, elapsedMs: Date.now() - start };
 }
 
-/**
- * 6. scrollPage
- * Smoothly or directly scrolls the page or a target container to trigger lazy loading / infinite scroll.
- */
+/** Scroll a single viewport or container and report the actual displacement, including a stopped edge. */
 export async function scrollPage(
   page: Page,
-  options: { direction?: "down" | "up"; distance?: number; times?: number; selector?: string; delayMs?: number } = {}
-): Promise<{ scrolled: boolean; times: number; totalDistance: number }> {
-  const direction = options.direction === "up" ? -1 : 1;
-  const distance = (options.distance || 800) * direction;
-  const times = Math.max(1, Math.min(options.times || 1, 20));
-  const delayMs = options.delayMs || 300;
-  const selector = options.selector;
-
+  options: { direction?: "down" | "up"; distance?: number; times?: number; selector?: string; delayMs?: number; overlap?: boolean } = {}
+) {
+  const sign = options.direction === "up" ? -1 : 1;
+  const times = Math.max(1, Math.min(Math.trunc(options.times || 1), 20));
   let totalDistance = 0;
+  let steps = 0;
+  let atEdge = false;
   for (let i = 0; i < times; i++) {
-    await page.evaluate(({ dist, sel }) => {
-      if (sel) {
-        const el = document.querySelector(sel);
-        if (el) el.scrollTop += dist;
-      } else {
-        window.scrollBy(0, dist);
-      }
-    }, { dist: distance, sel: selector });
-
-    totalDistance += Math.abs(distance);
-    if (i < times - 1 && delayMs > 0) {
-      await page.waitForTimeout(delayMs);
-    }
+    const move = (nodes: Element[], args: { sign: number; distance: number; overlap: boolean; viewport: boolean }) => {
+      if (nodes.length !== 1) return { error: nodes.length ? "ambiguous" : "no_match" } as const;
+      const el = args.viewport ? document.scrollingElement || nodes[0] : nodes[0];
+      const before = el.scrollTop;
+      const amount = args.overlap ? Math.max(1, Math.floor(el.clientHeight * 0.8)) : args.distance;
+      el.scrollBy({ top: args.sign * amount, behavior: "instant" });
+      const atEdge = args.sign < 0 ? el.scrollTop <= 1 : el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+      return { delta: Math.abs(el.scrollTop - before), atEdge };
+    };
+    const args = { sign, distance: Math.abs(options.distance || 800), overlap: Boolean(options.overlap), viewport: !options.selector };
+    const result = await pacedInput(page, () => page.locator(options.selector || "xpath=/html").evaluateAll(move, args))
+      .catch(error => ({error: error.reason || "scroll_failed", retryAfterMs: error.retryAfterMs} as const));
+    if (!("delta" in result) || result.delta === undefined) return {
+      ok: false, reason: result.error, retryAfterMs: "retryAfterMs" in result ? result.retryAfterMs : undefined, execution: steps ? "partial" : "not_started",
+      scrolled: totalDistance > 0, times: steps, totalDistance,
+    };
+    steps++;
+    totalDistance += result.delta;
+    atEdge = result.atEdge;
+    if (!result.delta || i === times - 1) break;
+    await page.waitForTimeout(Math.max(0, Math.min(options.delayMs ?? 300, 2000)));
   }
-
-  // Small settle wait
-  await page.waitForTimeout(200);
-  return { scrolled: true, times, totalDistance };
+  if (totalDistance) await page.waitForTimeout(200);
+  return { scrolled: totalDistance > 0, atEdge, times: steps, totalDistance };
 }
 
-/**
- * 7. waitForElement
- * Waits for an element matching a CSS selector or visible text to appear in DOM within timeout.
- */
+/** Positive waits match any suitable node. Negative waits require every match to disappear. */
 export async function waitForElement(
   page: Page,
-  options: { css?: string; text?: string; timeoutMs?: number; state?: "visible" | "attached" } = {}
-): Promise<{ found: boolean; selector?: string; elapsedMs: number }> {
+  options: { css?: string; text?: string; timeoutMs?: number; state?: "visible" | "attached" | "hidden" | "detached" } = {}
+) {
   const start = Date.now();
-  const timeout = options.timeoutMs || 5000;
-  const state = options.state || "visible";
-
+  const timeout = options.timeoutMs ?? 5000;
+  const state = options.state ?? "visible";
+  if (Boolean(options.css?.trim()) === Boolean(options.text?.trim()) ||
+      !["visible", "attached", "hidden", "detached"].includes(state) ||
+      !Number.isInteger(timeout) || timeout < 1 || timeout > 30000) {
+    return { ok: false, found: false, reason: "invalid_target", execution: "not_started",
+      hint: "Supply exactly one nonempty css or text, a valid state and a timeout of 1–30000 ms." };
+  }
+  const selector = options.css || `text=${options.text}`;
+  const matches = options.css?.trim() ? page.locator(options.css) : page.getByText(options.text!);
+  const candidates = state === "visible" || state === "hidden" ? matches.filter({ visible: true }) : matches;
+  const absent = state === "hidden" || state === "detached";
   try {
-    if (options.css) {
-      await page.locator(options.css).first().waitFor({ timeout, state });
-      return { found: true, selector: options.css, elapsedMs: Date.now() - start };
-    }
-    if (options.text) {
-      await page.getByText(options.text).first().waitFor({ timeout, state });
-      return { found: true, selector: `text=${options.text}`, elapsedMs: Date.now() - start };
-    }
-    throw new Error("Specify either --css or --text for wait-for");
-  } catch {
-    return { found: false, selector: options.css || options.text, elapsedMs: Date.now() - start };
+    await candidates.first().waitFor({ timeout, state: absent ? "detached" : "attached" });
+    return { found: true, satisfied: true, state, selector, elapsedMs: Date.now() - start };
+  } catch (error) {
+    const reason = page.isClosed() ? "page_closed" : error instanceof Error && error.name === "TimeoutError" ? "wait_timeout" : "wait_failed";
+    return { found: false, satisfied: false, reason, state, selector, elapsedMs: Date.now() - start };
   }
 }

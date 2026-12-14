@@ -7,6 +7,10 @@ export interface AppConfig {
   runtimeDir: string;
   generatedDir: string;
   sitesDir: string;
+  /** Shared across profiles on this machine. Raw observations stay under runtimeDir. */
+  sharedKnowledgeDir?: string;
+  /** Installed site definitions are a read-only fallback during browser tasks. */
+  publicSitesDir?: string;
   profileDir: string;
   port: number;
   host: string;

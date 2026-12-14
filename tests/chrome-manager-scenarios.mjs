@@ -23,11 +23,13 @@ const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'awa-scenario-'));
 const modDir = path.join(tmp, 'mod');
 await fs.mkdir(path.join(modDir, 'node_modules', 'playwright'), { recursive: true });
 
-const source = await fs.readFile(path.join(root, 'src/browserd/chrome-manager.ts'), 'utf8');
-const js = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }
-}).outputText;
-await fs.writeFile(path.join(modDir, 'chrome-manager.cjs'), js);
+for (const name of ['close-timeout', 'chrome-manager']) {
+  const source = await fs.readFile(path.join(root, 'src/browserd', name + '.ts'), 'utf8');
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }
+  }).outputText;
+  await fs.writeFile(path.join(modDir, name === 'chrome-manager' ? 'chrome-manager.cjs' : name + '.js'), js);
+}
 
 // Minimal Playwright stub. ChromeManager only needs connectOverCDP for these lifecycle tests.
 await fs.writeFile(path.join(modDir, 'node_modules', 'playwright', 'index.js'), `

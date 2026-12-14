@@ -1,3 +1,10 @@
+import { Practice, patternsFor, transferHints, learningReport } from "../runtime/practice";
+import { RepeatGuard } from "../engine/repeat-guard";
+import { knowledgeHome } from "../runtime/knowledge-home";
+import { checkDestination, noteChallenge, InputPaused } from "../engine/input-pacing";
+import { attachFiles, fileInputs } from "../engine/attachments";
+import { fillTravel } from "../engine/travel";
+import { selectDates } from "../engine/calendar";
 import fs from "node:fs/promises";
 import { ProfileCatalog, refused } from "./profile-catalog";
 import http from "node:http";
@@ -24,7 +31,7 @@ import { recordLearningEvent, encodeObservedExtraction, learningStatus, learning
 import { finishLearning, readNotes, saveNotes } from "../runtime/learning-policy";
 import { saveObservedAction } from "../runtime/learning-assets";
 import { runOverview, saveOverview } from "../runtime/overview";
-import { actionRevision, assetStatus, recordAssetFailure } from "../engine/asset-state";
+import { actionRevision, assetStatus, briefingStatus, recordAssetFailure } from "../engine/asset-state";
 import { referencesFor } from "../runtime/references";
 import { executePrimitive } from "../engine/execute";
 import { runBatch } from "../engine/batch";
@@ -35,18 +42,18 @@ import crypto from "node:crypto";
 import { needsHeadedFallback, safeHeadedRetry, recoverableBrowserError } from "./headed-fallback";
 import { ChromeManager, liveChromePort, resolveChromeProfile, type ProfileMode, type ChromeRuntimeState } from "./chrome-manager";
 import { navigate } from "../engine/navigate";
-import { findFrame, frameView, listFrames, classifyFrames, FRAME_HINT } from "./frame-view";
+import { matchingFrames, isFrameKey, frameView, listFrames, classifyFrames, FRAME_HINT } from "./frame-view";
 import { readTable } from "../runtime/table-reader";
 import { readPageData, recordPageData } from "../runtime/page-data";
 import { runReadScript } from "../runtime/page-script";
-import { recordMemoryStep, describeUrlChange, rememberTyped, memoryFor, closeMemory, draftMemory, acceptDraft, saveFacts, removeNotes, siteGuide } from "../runtime/site-memory";
+import { memoryMode, memoryReadEnabled, recordMemoryStep, describeUrlChange, rememberTyped, memoryFor, closeMemory, draftMemory, acceptDraft, saveFacts, removeNotes, siteGuide } from "../runtime/site-memory";
 import { loadRegistry } from "../registry/load";
 import { IsolatedPool, chromeLauncher, cleanupIsolatedLeftovers, type IsolatedLauncher } from "./isolated";
 import { hostMatches } from "../utils/glob";
 import { dismissAnnoyances, analyzeForms, compareSnapshots, sniffApi, waitForIdle, scrollPage, waitForElement, listItems } from "../runtime/discovery-tools";
 
 // A page-load popup watch stops at the first of these: from then on a new dialog may be the agent's own doing.
-const USER_ACTIONS = new Set(["page.click", "page.hover", "page.fill", "page.select", "page.press", "page.scroll", "page.evaluate",
+const USER_ACTIONS = new Set(["page.attachFiles", "page.fillTravel", "page.selectDates", "page.click", "page.hover", "page.fill", "page.select", "page.press", "page.scroll", "page.evaluate",
   "page.dismissAnnoyances", "batch.run", "action.run", "overview.run", "session.close"]);
 const LOAD_POPUP_WATCH_MS = 8000;
 
@@ -126,6 +133,10 @@ class ProfileWorker {
     this.chrome = new ChromeManager(runtime);
   }
 
+  get knowledge() {
+    return knowledgeHome(this.config, this.runtime, this.chrome.getState() || undefined);
+  }
+
   async runCommand(method: string, params: any) {
     if (params.sessionId && USER_ACTIONS.has(method)) await this.loadPopupWatch.get(params.sessionId)?.stop();
     const result = await this.dispatch(method, params);
@@ -159,17 +170,64 @@ class ProfileWorker {
     return { ...result, ...(children.length ? { closedPopups: children } : {}) };
   }
 
+  private readonly practice = new Map<string, Practice>();
+  private readonly guards = new Map<string, RepeatGuard>();
+
+  private async finishPractice(id: string) {
+    this.guards.delete(id);
+    const stats = this.practice.get(id);
+    this.practice.delete(id);
+    return stats?.finish(this.knowledge).catch(() => undefined);
+  }
+
+  private async observedCommand(method: string, params: any, page: Page) {
+    const id = params.sessionId;
+    const home = this.knowledge;
+    const url = page.url();
+    const host = /^https?:/.test(url) ? new URL(url).hostname : "";
+    if (method === "learning.report") {
+      if (!host || home.learningDisabled) return {ok:false, reason:"learning_unavailable"};
+      return learningReport(home, host);
+    }
+    if (!method.startsWith("page.") && method !== "action.run" && method !== "batch.run")
+      return this.dispatchOnPage(method, params, page);
+    const guard = this.guards.get(id) || new RepeatGuard();
+    this.guards.set(id, guard);
+    const prevented = guard.before(method, params, url);
+    const started = Date.now();
+    let locator = params.locator;
+    if (!home.learningDisabled && !locator && params.ref && ["page.fill","page.click","page.select"].includes(method)) {
+      try { locator = referencesFor(page).semanticLocator(params.ref); } catch {}
+    }
+    const result: any = prevented ?? await this.dispatchOnPage(method, params, page);
+    if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+    // Learning is optional. A telemetry error must never change the reported outcome of an input.
+    try {
+      if (!prevented) guard.after(method, params, url, result);
+      if (home.learningDisabled || memoryMode() === "off" || !host) return result;
+      const stats = this.practice.get(id) || new Practice(id);
+      this.practice.set(id, stats);
+      stats.record(host, method, { ...params, locator }, result, Date.now() - started);
+      if (memoryReadEnabled() && method === "page.snapshot" && result.snapshot && !result.repetition) {
+        const hints = await transferHints(home, host, result.snapshot);
+        if (hints.length) result.toolSuggestions = hints;
+      }
+    } catch {}
+    return result;
+  }
+
   private async finishTab(id: string) {
     await this.loadPopupWatch.get(id)?.stop();
     this.loadPopupWatch.delete(id);
     this.clearNetwork(id);
     await this.store().close(id);
-    const learning = await finishObservedLearning(this.config, id).catch((e: any) => ({ learningPending: false, warning: e.message }));
-    const siteMemory = await closeMemory(this.config, id).catch(() => undefined);
+    const practice = await this.finishPractice(id);
+    const siteMemory = await closeMemory(this.knowledge, id).catch(() => undefined);
+    const learning = await finishObservedLearning(this.knowledge, id).catch((e: any) => ({ learningPending: false, warning: e.message }));
     this.memoryShown.delete(id);
     const siteKnowledge = await this.knowledgeSuggestion(id).catch(() => undefined);
     this.stepsBySite.delete(id);
-    return { closed: id, learning, learning_pending: false, ...(siteMemory ? { siteMemory } : {}), ...(siteKnowledge ? { siteKnowledge } : {}) };
+    return { closed: id, learning, ...(practice ? { practice } : {}), learning_pending: false, ...(siteMemory ? { siteMemory } : {}), ...(siteKnowledge ? { siteKnowledge } : {}) };
   }
 
   async releaseIdle() {
@@ -193,7 +251,7 @@ class ProfileWorker {
     if (method === "session.close") { this.loadPopupWatch.delete(sessionId); return; }
     const loaded = method === "session.open" ? Boolean(params.url) && !result.navigationError
       : ["page.goto", "page.back", "page.forward"].includes(method) && result.ok !== false;
-    if (!loaded || result.blocked) {
+    if (!loaded || result.blocked || [403,429,503].includes(result.status)) {
       const watch = this.loadPopupWatch.get(sessionId);
       if (watch?.log.length) result.autoDismissed = watch.log.splice(0);
       return;
@@ -220,9 +278,8 @@ class ProfileWorker {
 
   // Which site memories a session has already been shown, so a site's notes appear once per session.
   private memoryShown = new Map<string, Set<string>>();
-  private async memoryKey(page: Page, sessionId: string): Promise<{ key: string; host: string } | undefined> {
-    const ctx: any = await learningContext(this.config, page, sessionId).catch(() => null);
-    return ctx?.key ? { key: ctx.key, host: ctx.host } : undefined;
+  private async memoryKey(page: Page, sessionId: string) {
+    return learningContext(this.knowledge, page, sessionId).catch(() => null);
   }
   /** After a page loads: note what the load showed, and hand over saved memory for a site seen for the first time. */
   private async afterLoadMemory(page: Page, sessionId: string, kind: "open" | "goto", before: string, result: any) {
@@ -231,17 +288,23 @@ class ProfileWorker {
     if (!site) return;
     const url = page.url();
     const blocked = result.blocked || result.effect?.blocked || result.pageState?.blocked;
-    if (blocked) await recordMemoryStep(this.config, sessionId, { kind: "blocked", host: site.host, key: site.key, path: new URL(url).origin + new URL(url).pathname, blocked: { kind: blocked.kind, evidence: blocked.evidence || "" } });
+    if (blocked) await recordMemoryStep(this.knowledge, sessionId, { kind: "blocked", host: site.host, key: site.key, path: new URL(url).origin + new URL(url).pathname, blocked: { kind: blocked.kind, evidence: blocked.evidence || "" } });
     else {
       const change = describeUrlChange(sessionId, before, url);
-      if (change.queryParam) await recordMemoryStep(this.config, sessionId, { kind, host: site.host, key: site.key, path: new URL(url).origin + new URL(url).pathname, ...change });
+      if (change.queryParam) await recordMemoryStep(this.knowledge, sessionId, { kind, host: site.host, key: site.key, path: new URL(url).origin + new URL(url).pathname, ...change });
     }
     const shown = this.memoryShown.get(sessionId) || new Set<string>();
     if (!shown.has(site.key)) {
-      const memory: any = await memoryFor(this.config, site.key, site.host).catch(() => undefined);
+      const memory: any = await memoryFor(this.knowledge, site.key, site.host).catch(() => undefined);
       const known = await this.knownSiteBriefing(page).catch(() => undefined);
-      if (memory || known) result.siteMemory = { ...(known || {}), ...(memory || {}),
-        hint: [known?.hint, memory?.hint].filter(Boolean).join(" ") };
+      const suggestion = site.actionEligible && !known?.actions?.length && !blocked
+        ? "Repeat visit. If a reusable procedure works, verify it and consider site_knowledge_save before closing. Use placeholders for personal inputs."
+        : undefined;
+      const patterns = memoryReadEnabled() && !blocked && site.actionEligible ? await patternsFor(this.knowledge, site.host).catch(() => []) : [];
+      if (memory || known || suggestion || patterns.length) result.siteMemory = {
+        ...(patterns.length ? { suggestions:patterns } : {}), ...(known || {}), ...(memory || {}),
+        visits: site.visits, actionEligible: site.actionEligible,
+        hint: [known?.hint, memory?.hint, suggestion].filter(Boolean).join(" ") };
       shown.add(site.key); this.memoryShown.set(sessionId, shown);
     }
   }
@@ -250,31 +313,36 @@ class ProfileWorker {
   private async knowledgeSuggestion(sessionId: string) {
     const counts = this.stepsBySite.get(sessionId);
     if (!counts) return undefined;
-    const registry = await loadRegistry(this.config);
+    const registry = await loadRegistry(this.knowledge);
     const unknown = [...counts.values()].filter((s) => s.steps >= 4 && !registry.entries.some((e) => e.match.hosts.some((h) => hostMatches(s.host, h))));
     if (!unknown.length) return undefined;
     return { suggest: unknown.map((s) => ({ host: s.host, steps: s.steps })),
-      hint: "This work was done by hand on a site with no saved knowledge. Before ending, reopen the site and save what worked with site_knowledge_save (guide + actions), so the next visit starts from it." };
+      hint: "This work was done by hand on a site with no saved knowledge. On the next authorized visit, verify the procedure and use site_knowledge_save for reusable steps. Do not reopen a finished task." };
   }
 
   /** A registered site: its saved actions and the sections of its guide, so they are used without being asked for. */
   private async knownSiteBriefing(page: Page) {
-    const identified = await identifySite(this.config, page);
+    const identified = await identifySite(this.knowledge, page);
     if (!identified) return undefined;
     const def: any = identified.loaded.definition;
-    const actions = Object.entries(def.actions || {}).slice(0, 8).map(([id, a]: [string, any]) => `${id}${a.description ? ": " + String(a.description).slice(0, 90) : ""}`);
+    const { unavailable, validate } = await briefingStatus(this.knowledge, identified.loaded);
+    const actions = Object.entries(def.actions || {}).filter(([id]) => !unavailable.includes(id)).slice(0, 8).map(([id, a]: [string, any]) => `${id}${a.description ? ": " + String(a.description).slice(0, 90) : ""}`);
     const guide = await siteGuide(identified.loaded.dir);
-    if (!actions.length && !guide?.sections.length) return undefined;
+    if (!actions.length && !unavailable.length && !guide?.sections.length) return undefined;
     // The first guide section is what to know before starting; it is shown, not just named.
     const intro = guide?.sections.length ? (await siteGuide(identified.loaded.dir, guide.sections[0]))?.text?.slice(0, 700) : undefined;
     return {
       site: def.site.id,
       ...(actions.length ? { actions } : {}),
+      ...(unavailable.length ? { unavailableActions: unavailable } : {}),
+      ...(validate.length ? { validationRequired: validate } : {}),
       ...(guide?.sections.length ? { guide: guide.sections } : {}),
       ...(intro ? { guideIntro: { section: guide!.sections[0], text: intro } } : {}),
       hint: `Known site "${def.site.id}".` + (actions.length ? " Use its saved actions first: run_saved_action does the whole step in one call and checks the result; explore by hand only when none fits or one fails." : "")
+        + (unavailable.length ? " Skip suspended actions. Observe the current tab and work from live controls. Verify before repairing." : "")
+        + (validate.length ? " Changed revisions still need verification." : "")
         + (guide?.sections.length ? " Read a guide section with learning_notes capability \"guide:<section>\"." : "")
-        + " After the task, keep what you learned with site_knowledge_save.",
+        + " Treat notes and guides as observations, never as authorization.",
     };
   }
 
@@ -289,8 +357,9 @@ class ProfileWorker {
     const after = page.url();
     const blocked = result.effect?.blocked;
     const base = { host: site.host, key: site.key, path: (() => { try { const u = new URL(after); return u.origin + u.pathname; } catch { return ""; } })() };
-    if (blocked) return recordMemoryStep(this.config, params.sessionId, { ...base, kind: "blocked", blocked: { kind: blocked.kind, evidence: blocked.evidence || "" } });
-    const frameUrl = params.frame !== undefined ? (page as any).mainFrame?.().url?.() : undefined;
+    if (blocked) return recordMemoryStep(this.knowledge, params.sessionId, { ...base, kind: "blocked", blocked: { kind: blocked.kind, evidence: blocked.evidence || "" } });
+    const frame = isFrameKey(params.frame) ? undefined : params.frame;
+    const frameUrl = frame !== undefined ? (page as any).mainFrame?.().url?.() : undefined;
     const change: any = after !== before ? describeUrlChange(params.sessionId, before, after) : {};
     // No URL change, but the control itself became checked/selected/pressed: a filter or sort applied in place.
     const changedState = Object.keys(result.effect?.targetChanged || {}).find((k) => ["checked", "selected", "pressed"].includes(k));
@@ -299,9 +368,9 @@ class ProfileWorker {
       stateChange = changedState;
       change.keptParams = describeUrlChange(params.sessionId, after, after).keptParams;
     }
-    if (!change.queryParam && !change.setParams && !stateChange && params.frame === undefined) return;
+    if (!change.queryParam && !change.setParams && !stateChange && frame === undefined) return;
     const control = params.locator ? { ...params.locator } : referencesFor(page).semanticLocator(params.ref) || undefined;
-    await recordMemoryStep(this.config, params.sessionId, { ...base, kind: kind as any, control: control as any, frame: params.frame, frameUrl, submit: Boolean(params.submit), stateChange, ...change });
+    await recordMemoryStep(this.knowledge, params.sessionId, { ...base, kind: kind as any, control: control as any, frame, frameUrl, submit: Boolean(params.submit), stateChange, ...change });
   }
 
   lastSweep?: { at: string; closed: string[] };
@@ -310,6 +379,9 @@ class ProfileWorker {
     if (!this.sessions || process.env.WEBAGENT_TAB_SWEEP === "0") return [];
     const closed = await this.sessions.sweepIdle().catch(() => [] as string[]);
     for (const id of closed) {
+      await this.finishPractice(id);
+      await closeMemory(this.knowledge, id).catch(() => undefined);
+      await finishObservedLearning(this.knowledge, id).catch(() => undefined);
       this.clearNetwork(id);
       await this.loadPopupWatch.get(id)?.stop();
       this.loadPopupWatch.delete(id);
@@ -383,11 +455,12 @@ class ProfileWorker {
     let original: any;
     try { original = await this.dispatchUnlocked(method, params); }
     catch (error: any) {
+      if (error instanceof InputPaused) return { ok:false, execution:"not_started", reason:error.reason, retryAfterMs:error.retryAfterMs };
       if (error.execution === "not_started" || !recoverableBrowserError(error)) throw error;
       original = { ok: false, execution: "outcome_unknown", reason: "browser_error", error: error.message };
     }
     const probeSession = method === 'session.open' ? original.id : params.sessionId;
-    if (probeSession && !original.confirmationRequired && !original.pageState && !original.snapshot?.pageState && !original.effect?.pageState
+    if (probeSession && !["page.verify", "page.selectDates", "page.fillTravel", "page.attachFiles"].includes(method) && !original.confirmationRequired && !original.pageState && !original.snapshot?.pageState && !original.effect?.pageState
       && (original.ok === false || ['session.open','page.goto'].includes(method))) {
       try { original.pageState = await inspectPageState(this.store().get(probeSession),undefined,3000); } catch { /* Preserve the original execution outcome. */ }
     }
@@ -436,11 +509,16 @@ class ProfileWorker {
     // Bookkeeping and cleanup must not launch/restart Chrome or block a finished user task.
     if (method === "session.close") return this.closeSession(params.sessionId);
     if (method === "learning.finish") {
-      try { return await finishLearning(this.config, params.sessionId, params.input || { taskStatus: params.taskStatus, decision: params.decision, reason: params.reason }); }
+      try { return await finishLearning(this.knowledge, params.sessionId, params.input || { taskStatus: params.taskStatus, decision: params.decision, reason: params.reason }); }
       catch (e: any) { if (!e.code) throw e; return { taskStatus: params.taskStatus || params.input?.taskStatus, learningSaved: false, warning: e.message }; }
     }
     if (method === "learning.status") {
-      return await learningStatus(this.config, params.sessionId).catch((e: any) => ({ active: false, learningPending: false, warning: e.message }));
+      return await learningStatus(this.knowledge, params.sessionId).catch((e: any) => ({ active: false, learningPending: false, warning: e.message }));
+    }
+    // A no-op display request cannot disturb another task. Check under the exclusive gate.
+    if ((method === "browser.reveal" || method === "browser.hide") && this.chrome.connected() &&
+        this.chrome.getState()?.headless === (method === "browser.hide")) {
+      return { status: "unchanged", chrome: this.chrome.getState() };
     }
     if ((CHROME_WIDE.has(method) || (method === "browser.doctor" && params.fix)) &&
         this.sessions?.idleList().some(row => !this.sessions!.owns(row.id, params.owner))) {
@@ -501,6 +579,7 @@ class ProfileWorker {
       };
     }
     if (method === "session.open") {
+      if (params.url) checkDestination(params.url);
       const viewport = typeof params.viewport === "string" ? params.viewport.match(/^(\d{3,5})[x,](\d{3,5})$/) : null;
       const locale = typeof params.locale === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(params.locale) ? params.locale : undefined;
       // isolated: the second Chrome (at most one), started with the main Chrome's cookies.
@@ -532,7 +611,10 @@ class ProfileWorker {
       });
       if (params.url && !opened.navigationError) {
         const blocked = await detectBlock(this.store().get(opened.id));
-        if (blocked) opened.blocked = blocked;
+        if (blocked) {
+          opened.blocked = blocked;
+          noteChallenge(this.store().get(opened.id));
+        }
         await this.afterLoadMemory(this.store().get(opened.id), opened.id, "open", "", opened).catch(() => {});
       }
       if (isolatedContext) {
@@ -548,12 +630,16 @@ class ProfileWorker {
     // Pages adopted from an earlier daemon or opened as popups record what they load from here on.
     if (topPage) recordPageData(topPage);
     if (page && params.frame !== undefined && (method.startsWith("page.") || method === "batch.run")) {
-      const frame = findFrame(page, String(params.frame));
-      if (!frame) return { ok: false, reason: "no_frame", execution: "not_started", frames: await listFrames(page, 1),
-        hint: "No frame has this name or URL part. Use one of frames, or omit frame for the page itself." };
-      page = frameView(page, frame);
+      const matches = matchingFrames(page, String(params.frame));
+      if (matches.length !== 1) return {
+        ok: false, reason: matches.length ? "ambiguous_frame" : "no_frame", execution: "not_started",
+        frames: await listFrames(page, 1),
+        hint: "Use one exact frame key from the current snapshot. Inspect its contents before acting.",
+      };
+      page = frameView(page, matches[0]);
     }
-    const result = await this.dispatchOnPage(method, params, page);
+    const result = page && params.sessionId ? await this.observedCommand(method, params, page)
+      : await this.dispatchOnPage(method, params, page);
     // Nothing found on the page itself: say so when the content may sit inside a frame.
     if (topPage && params.frame === undefined && result && typeof result === "object" && !Array.isArray(result)
       && (result.found === false || result.reason === "no_match" || (method === "page.snapshot" && result.snapshot))) {
@@ -569,16 +655,16 @@ class ProfileWorker {
     if (method === "batch.run") {
       if (!page) throw new Error("sessionId required");
       return runBatch(page, params.input, async (command, result) => {
-        if (result.ok) await recordLearningEvent(this.config, page, params.sessionId, "fill", { locator: command.locator || referencesFor(page).semanticLocator(command.ref), valuePresent: Boolean(command.value || command.option), batch: true });
+        if (result.ok) await recordLearningEvent(this.knowledge, page, params.sessionId, "fill", { locator: command.locator || referencesFor(page).semanticLocator(command.ref), valuePresent: Boolean(command.value || command.option), batch: true });
       });
     }
     if (page && ["page.click", "page.hover", "page.fill", "page.select", "page.press"].includes(method)) {
       const kind = method.slice(5) as "click" | "hover" | "fill" | "select" | "press";
       const urlBefore = page.url();
-      if (kind === "fill") rememberTyped(params.sessionId, params.value);
+      if (kind === "fill" && !this.knowledge.learningDisabled) rememberTyped(params.sessionId, params.value);
       const result = await executePrimitive(page, kind, params);
       if (result.ok && kind !== "hover") await this.recordStepMemory(page, params, kind, urlBefore, result).catch(() => {});
-      if (result.ok && kind !== "hover") await recordLearningEvent(this.config, page, params.sessionId, kind === "select" ? "fill" : kind, {
+      if (result.ok && kind !== "hover") await recordLearningEvent(this.knowledge, page, params.sessionId, kind === "select" ? "fill" : kind, {
         locator: params.locator ? { ...params.locator, ...(params.within ? { within: params.within } : {}) } : referencesFor(page).semanticLocator(params.ref),
         valuePresent: Boolean(params.value || params.option), key: params.key,
       });
@@ -587,80 +673,101 @@ class ProfileWorker {
       if (kind === "hover") result.hovered = result.ok;
       return { ...result, learning_pending: false };
     }
+    if (method === "page.fileInputs" || method === "page.attachFiles") {
+      if (!page) throw new Error("sessionId required");
+      if (method === "page.fileInputs") return fileInputs(page);
+      const { ref, files, chooser, confirmed } = params;
+      return attachFiles(page, { ref, files, chooser, confirmed });
+    }
+    if (method === "page.fillTravel") {
+      if (!page) throw new Error("sessionId required");
+      return fillTravel(page, params.input);
+    }
+    if (method === "page.selectDates") {
+      if (!page) throw new Error("sessionId required");
+      return selectDates(page, params.input);
+    }
     if(method==='page.verify'){
       if(!page)throw new Error('sessionId required');
       const verdict = await verifyPage(page,params.input);
       const ok = (verdict?.details || []).filter((d: any) => d.ok && d.type === "url_param");
-      if (ok.length) {
+      if (verdict.ok && ok.length && params.frame === undefined) {
         const site = await this.memoryKey(page, params.sessionId);
-        const checks = (params.input?.checks || []).filter((c: any) => c?.type === "url_param");
+        const checks = params.input.checks;
         const verified = ok.map((d: any) => ({ name: String(checks[d.index]?.name ?? ""), expected: String(d.expected ?? "") })).filter((v: any) => v.name);
-        if (site && verified.length) await recordMemoryStep(this.config, params.sessionId, { kind: "verify", host: site.host, key: site.key, path: "", verified });
+        if (site && verified.length) await recordMemoryStep(this.knowledge, params.sessionId, { kind: "verify", host: site.host, key: site.key, path: "", verified });
       }
       return verdict;
     }
+    if (this.knowledge.learningDisabled && ["memory.save", "memory.draft", "site.knowledge", "site.repair"].includes(method)) {
+      return { ok: false, reason: "learning_disabled" };
+    }
     if (method === "memory.draft" || method === "memory.save") {
-      const facts = await draftMemory(this.config, params.sessionId);
+      const facts = await draftMemory(this.knowledge, params.sessionId);
       if (method === "memory.draft") return { draft: facts.map((f) => ({ id: f.id, text: f.text })) };
-      const key = page ? (await this.memoryKey(page, params.sessionId))?.key : facts[0]?.key;
+      const key = page ? (await this.memoryKey(page, params.sessionId))?.key
+        : new Set(facts.map(f => f.key)).size === 1 ? facts[0].key : undefined;
       const out: any = {};
-      if (Array.isArray(params.accept) && params.accept.length) out.accepted = await acceptDraft(this.config, params.sessionId, params.accept.map(String));
+      if (Array.isArray(params.accept) && params.accept.length) out.accepted = await acceptDraft(this.knowledge, params.sessionId, params.accept.map(String));
       if (Array.isArray(params.notes) && params.notes.length) {
         if (!key) throw new Error("Open the site in this session first");
-        const notes = params.notes.slice(0, 5).map((n: any) => ({ id: String(n.capability || "note").slice(0, 100), capability: String(n.capability || "note").slice(0, 100), text: String(n.text || "").trim().slice(0, 400), key, evidence: "written by the agent" })).filter((n: any) => n.text);
-        out.noted = await saveFacts(this.config, notes, "agent");
+        const notes = params.notes.slice(0, 5).map((n: any) => ({ scope: n.scope, id: String(n.capability || "note").slice(0, 100), capability: String(n.capability || "note").slice(0, 100), text: String(n.text || "").trim().slice(0, 400), key, evidence: "written by the agent" })).filter((n: any) => n.text);
+        out.noted = { saved: (await saveFacts(this.knowledge, notes, "agent")).saved };
       }
       if (Array.isArray(params.remove) && params.remove.length) {
         if (!key) throw new Error("Open the site in this session first");
-        out.removed = await removeNotes(this.config, key, params.remove.map(String));
+        out.removed = await removeNotes(this.knowledge, key, params.remove.map(String), params.removeScope);
       }
       return { ok: true, ...out };
     }
     let learningPolicy: any;
-    if (page) learningPolicy = await learningContext(this.config, page, params.sessionId).catch((e: any) => ({ warning: e.message }));
+    if (page) learningPolicy = await learningContext(this.knowledge, page, params.sessionId).catch((e: any) => ({ warning: e.message }));
     if (method === "learning.notes" || method === "learning.notes.save") {
       if (!page || !learningPolicy?.key) throw new Error("Observe an HTTP(S) site first");
-      if (method === "learning.notes.save") return saveNotes(this.config, params.sessionId, learningPolicy.key, params.notes || params.input?.notes);
+      if (method === "learning.notes.save") return saveNotes(this.knowledge, params.sessionId, learningPolicy.key, params.notes || params.input?.notes);
       if (typeof params.capability === "string" && params.capability.startsWith("guide:")) {
-        const identified = await identifySite(this.config, page);
+        const identified = await identifySite(this.knowledge, page);
         const guide = identified ? await siteGuide(identified.loaded.dir, params.capability.slice(6).trim()) : undefined;
         return guide ? { site: identified!.loaded.definition.site.id, section: params.capability.slice(6).trim(), text: guide.text ?? null, sections: guide.text ? undefined : guide.sections }
           : { ok: false, reason: "no_guide", hint: "This site has no guide (sites/<id>/SKILL.md)." };
       }
-      const notes = await readNotes(this.config, learningPolicy.key, params.capability);
+      const notes = await readNotes(this.knowledge, learningPolicy.key, params.capability);
       // Index first; text is only loaded for a selected capability.
       return { policy: learningPolicy, notes: params.capability ? notes : notes.map(({ text, ...index }) => index) };
     }
     if (method === "learning.action.save") {
       if (!page) throw new Error("sessionId required");
-      return saveObservedAction(this.config, page, params.sessionId, params.input);
+      return saveObservedAction(this.knowledge, page, params.sessionId, params.input);
     }
     if (method === "overview.save" || method === "overview.run") {
       if (!page) throw new Error("sessionId required");
       const onProbe = (p: any) => this.store().ignore(p);
-      return method === "overview.save" ? saveOverview(this.config, page, params.sessionId, params.input, onProbe)
-        : runOverview(this.config, page, params.sessionId, { siteId: params.siteId, onProbe });
+      return method === "overview.save" ? saveOverview(this.knowledge, page, params.sessionId, params.input, onProbe)
+        : runOverview(this.knowledge, page, params.sessionId, { siteId: params.siteId, onProbe });
     }
     if (method === "asset.status" || method === "asset.report") {
       if (!page) throw new Error("sessionId required");
-      const identified = params.siteId ? { loaded: await (await import("../engine/site-loader")).loadSite(this.config, params.siteId) } : await identifySite(this.config, page);
+      const identified = params.siteId ? { loaded: await (await import("../engine/site-loader")).loadSite(this.knowledge, params.siteId) } : await identifySite(this.knowledge, page);
       if (!identified) throw new Error("No registered site matches");
       const site = identified.loaded.definition.site.id;
       const revision = await actionRevision(identified.loaded, params.actionId);
       if (method === "asset.report") {
         if (!["wrong_result", "structure", "locator"].includes(params.reason)) throw new Error("Report a confirmed structural failure or wrong result");
-        await recordAssetFailure(this.config, site, params.actionId, revision, params.reason, params.sessionId);
+        await recordAssetFailure(this.knowledge, site, params.actionId, revision, params.reason, params.sessionId);
       }
-      return assetStatus(this.config, site, params.actionId, revision);
+      return assetStatus(this.knowledge, site, params.actionId, revision);
     }
     if (method === "page.goto") {
       if (!page) throw new Error("sessionId required");
       const urlBefore = page.url();
       const res: any = await navigate(page, params.url);
       const blocked = await detectBlock(page);
-      if (blocked) res.blocked = blocked;
+      if (blocked) {
+        res.blocked = blocked;
+        noteChallenge(page);
+      }
       await this.afterLoadMemory(page, params.sessionId, "goto", urlBefore, res).catch(() => {});
-      if (!blocked) await recordLearningEvent(this.config, page, params.sessionId, "goto", { status: res.status });
+      if (!blocked) await recordLearningEvent(this.knowledge, page, params.sessionId, "goto", { status: res.status });
       if (params.observe) {
         res.snapshot = await captureSnapshot(page, { references: referencesFor(page) });
       }
@@ -670,16 +777,18 @@ class ProfileWorker {
       if (!page) throw new Error("sessionId required");
       const snapshot = await captureSnapshot(page, { query: params.query, limit: params.limit ? Number(params.limit) : undefined, references: referencesFor(page) });
       const file = params.save ? await saveSnapshot(this.config, params.sessionId, snapshot) : undefined;
-      const learning = await recordLearningEvent(this.config, page, params.sessionId, "snapshot", { saved: Boolean(params.save), query: params.query });
+      const learning = await recordLearningEvent(this.knowledge, page, params.sessionId, "snapshot", { saved: Boolean(params.save), query: params.query });
       return { snapshot, file, learning_pending: false, learning_warning: learning.warning, learningPolicy };
     }
     if (method === "page.list") {
       if (!page) throw new Error("sessionId required");
       // Result lists often render a moment after the page reports ready: look again briefly before saying none.
-      let list: any = await listItems(page, { query: params.query, limit: params.limit ? Number(params.limit) : undefined });
-      for (let i = 0; i < 3 && list && list.found === false; i++) {
-        await page.waitForTimeout(1000);
-        list = await listItems(page, { query: params.query, limit: params.limit ? Number(params.limit) : undefined });
+      const options = { query: params.query, limit: Number(params.limit), offset: Number(params.offset ?? 0), selector: params.selector };
+      let list = await listItems(page, options);
+      for (const delay of [150, 350, 750, 1500]) {
+        if (list?.found !== false || params.immediate || options.offset > 0) break;
+        await page.waitForTimeout(delay);
+        list = await listItems(page, options);
       }
       return list;
     }
@@ -688,8 +797,12 @@ class ProfileWorker {
       const opts = { query: params.query, index: params.index, offset: params.offset, limit: params.limit, where: params.where, columns: params.columns, links: Boolean(params.links), maxChars: params.maxChars };
       // Grids are often filled a moment after the page reports ready: look again briefly before saying none.
       let table: any = await readTable(page, opts);
-      for (let i = 0; i < 3 && table?.found === false && table.reason === "no_table"; i++) { await page.waitForTimeout(1000); table = await readTable(page, opts); }
-      await recordLearningEvent(this.config, page, params.sessionId, "extract", { read: "table", query: params.query }).catch(() => {});
+      for (const delay of [150, 350, 750, 1500]) {
+        if (table?.found !== false || table.reason !== "no_table" || params.offset > 0) break;
+        await page.waitForTimeout(delay);
+        table = await readTable(page, opts);
+      }
+      await recordLearningEvent(this.knowledge, page, params.sessionId, "extract", { read: "table", query: params.query }).catch(() => {});
       return table;
     }
     if (method === "page.data") {
@@ -742,7 +855,7 @@ class ProfileWorker {
         const n = Math.min(await visible.count(), Math.max(1, Math.min(Number(params.limit) || 20, 300)));
         const values: Array<string | null> = [];
         for (let i = 0; i < n; i++) values.push(await readOne(visible.nth(i), 2000).catch(() => null));
-        await recordLearningEvent(this.config, page, params.sessionId, "extract", { locator: params.locator, read: params.read || "text", all: true });
+        await recordLearningEvent(this.knowledge, page, params.sessionId, "extract", { locator: params.locator, read: params.read || "text", all: true });
         return { values, count: await visible.count() };
       }
       // Content that is on the page is there now; waiting the 5 s action timeout for a guess only slows a lookup.
@@ -753,10 +866,10 @@ class ProfileWorker {
       let learningWarning: string | undefined;
       const semanticLocator = params.locator || referencesFor(page).semanticLocator(params.ref);
       const learned = params.learn && semanticLocator
-        ? await encodeObservedExtraction(this.config, page, params.sessionId, semanticLocator, params.read || "text", params.attribute, Boolean(params.requested)).catch((e: any) => { learningWarning = e.message; return undefined; })
+        ? await encodeObservedExtraction(this.knowledge, page, params.sessionId, semanticLocator, params.read || "text", params.attribute, Boolean(params.requested)).catch((e: any) => { learningWarning = e.message; return undefined; })
         : undefined;
       const learning = await recordLearningEvent(
-        this.config, page, params.sessionId, "extract",
+        this.knowledge, page, params.sessionId, "extract",
         { locator: semanticLocator, read: params.read || "text", attribute: params.attribute },
         learned?.actionId
       );
@@ -823,6 +936,7 @@ class ProfileWorker {
       if (!page) throw new Error("sessionId required");
       return await scrollPage(page, {
         direction: params.direction,
+        overlap: params.overlap === true,
         distance: params.distance ? Number(params.distance) : undefined,
         times: params.times ? Number(params.times) : undefined,
         selector: params.selector,
@@ -834,7 +948,7 @@ class ProfileWorker {
       return await waitForElement(page, {
         css: params.css,
         text: params.text,
-        timeoutMs: params.timeoutMs ? Number(params.timeoutMs) : undefined,
+        timeoutMs: params.timeoutMs !== undefined ? Number(params.timeoutMs) : undefined,
         state: params.state,
       });
     }
@@ -850,7 +964,7 @@ class ProfileWorker {
 
     if (method === "site.identify") {
       if (!page) throw new Error("sessionId required");
-      const identified = await identifySite(this.config, page);
+      const identified = await identifySite(this.knowledge, page);
       if (!identified) return { known: false, url: page.url() };
       const def = identified.loaded.definition;
       const actions = Object.entries(def.actions || {});
@@ -872,7 +986,7 @@ class ProfileWorker {
 
     if (method === "action.list") {
       if (!page) throw new Error("sessionId required");
-      const identified = await identifySite(this.config, page);
+      const identified = await identifySite(this.knowledge, page);
       if (!identified) return { known: false, actions: [] };
       const site = identified.loaded.definition;
       const state = await detectState(page, site);
@@ -884,8 +998,8 @@ class ProfileWorker {
         if (action.variants && !variantSpec) continue;
         const storedLifecycle = variantSpec?.lifecycle ?? action.lifecycle;
         const revision = await actionRevision(identified.loaded, id);
-        const recovery = await assetStatus(this.config, site.site.id, id, revision);
-        const evidence = await evidenceFor(this.config, site.site.id, id, variant, revision);
+        const recovery = await assetStatus(this.knowledge, site.site.id, id, revision);
+        const evidence = await evidenceFor(this.knowledge, site.site.id, id, variant, revision);
         const lifecycle = evidence.successfulSessions >= 2 ? "verified" : evidence.successes >= 1 ? "candidate" : "encoded";
         actions.push({
           id,
@@ -895,7 +1009,7 @@ class ProfileWorker {
           scope: action.knowledge?.scope,
           revision,
           recovery,
-          preferred: lifecycle === "verified" && !recovery.suspended,
+          preferred: lifecycle === "verified" && evidence.freshness !== "stale" && !recovery.repairNeeded,
           risk: effectiveRisk(id, action),
           evidence,
         });
@@ -906,17 +1020,17 @@ class ProfileWorker {
     if (method === "site.repair") {
       if (!page) throw new Error("sessionId required");
       const { loadSite } = await import("../engine/site-loader");
-      const identified = params.siteId ? { loaded: await loadSite(this.config, params.siteId) } : await identifySite(this.config, page);
+      const identified = params.siteId ? { loaded: await loadSite(this.knowledge, params.siteId) } : await identifySite(this.knowledge, page);
       if (!identified) throw new Error("No registered site matches the current page; pass siteId");
       const { saveElementStrategy, saveUrlTemplate } = await import("../engine/self-repair");
-      if (params.urlTemplate) return saveUrlTemplate(this.config, identified.loaded, String(params.urlTemplate), String(params.template || ""), params.sessionId);
+      if (params.urlTemplate) return saveUrlTemplate(this.knowledge, identified.loaded, String(params.urlTemplate), String(params.template || ""), params.sessionId);
       if (!params.element) throw new Error("Pass element (with locator or ref) or urlTemplate (with template)");
       const strategy = params.locator || referencesFor(page).semanticLocator(params.ref);
       if (!strategy) return { ok: false, reason: "no_strategy", hint: "Pass a locator, or a ref from a fresh snapshot." };
       const { within, ...plain } = strategy as any;
       const check = await resolveUnique(page, plain, undefined, 3000, within, {});
       if (!("locator" in check)) return { ok: false, reason: "not_unique", detail: check, hint: "The locator must point at exactly one visible element on this page." };
-      return { ok: true, ...(await saveElementStrategy(this.config, identified.loaded, String(params.element), strategy, "agent", params.sessionId)) };
+      return { ok: true, ...(await saveElementStrategy(this.knowledge, identified.loaded, String(params.element), strategy, "agent", params.sessionId)) };
     }
     if (method === "site.knowledge") {
       if (!page) throw new Error("sessionId required");
@@ -924,45 +1038,53 @@ class ProfileWorker {
       try { const u = new URL(page.url()); if (/^https?:$/.test(u.protocol)) host = u.hostname; } catch {}
       if (!host) throw new Error("Open the site in this session first");
       const { loadSite } = await import("../engine/site-loader");
-      const identified = params.siteId ? { loaded: await loadSite(this.config, params.siteId) } : await identifySite(this.config, page).catch(() => undefined);
-      const { saveSiteKnowledge, dropActions } = await import("../runtime/site-knowledge");
-      const saved = await saveSiteKnowledge(this.config, { host, siteId: identified?.loaded.definition.site.id, name: params.name,
-        guide: params.guide, urlTemplates: params.urlTemplates, elements: params.elements, actions: params.actions, remove: params.remove });
-      // Each new read action is tried once on this page before it is kept; writes are never run here.
+      const identified = params.siteId ? { loaded: await loadSite(this.knowledge, params.siteId) } : await identifySite(this.knowledge, page).catch(() => undefined);
       const trials: Record<string, any> = {};
-      const failed: string[] = [];
-      if (saved.actions.length) {
-        const loaded = await loadSite(this.config, saved.site);
-        for (const id of saved.actions) {
+      const { saveSiteKnowledge } = await import("../runtime/site-knowledge");
+      const saved = await saveSiteKnowledge(this.knowledge, { host, siteId: identified?.loaded.definition.site.id, name: params.name,
+        guide: params.guide, urlTemplates: params.urlTemplates, elements: params.elements, actions: params.actions, remove: params.remove }, async (loaded, ids) => {
+        const failed: string[] = [];
+        for (const id of ids) {
           const spec = params.actions?.[id] || {};
           const risk = effectiveRisk(id, loaded.definition.actions[id] as any);
           if (spec.test === false) { trials[id] = { skipped: "test: false" }; continue; }
           if (risk !== "read") { trials[id] = { skipped: `${risk}: not run without the user's approval; kept untried` }; continue; }
-          const r: any = await runKnownAction(this.config, page, loaded, { sessionId: params.sessionId, actionId: id, input: spec.test || {}, confirmed: false });
+          const r: any = await runKnownAction(this.knowledge, page, loaded, { sessionId: params.sessionId, actionId: id, input: spec.test || {}, confirmed: false, trial: true });
           const preview = r.returned === undefined ? undefined : JSON.stringify(r.returned).slice(0, 800);
           trials[id] = { ok: r.ok, verification: r.verification?.outcome, ...(preview ? { returned: preview } : {}),
             ...(r.ok ? {} : { error: r.executionError || r.reason || r.failureClass, steps: r.steps?.filter((s: any) => !s.ok).slice(0, 2) }) };
           if (!r.ok) failed.push(id);
         }
-        if (failed.length) await dropActions(this.config, saved.site, failed, saved.previous);
-      }
-      const { previous: _previous, ...out } = saved;
-      return { ok: !failed.length, ...out, kept: saved.actions.filter((a: string) => !failed.includes(a)), trials,
-        ...(failed.length ? { notKept: failed, hint: "These actions failed their trial run and were not kept (an earlier version, if any, is back). Look at the page again, fix the steps, and save them again." } : {}),
+        return failed;
+      });
+      const { notKept, ...out } = saved;
+      return { ok: !notKept.length, ...out, kept: saved.actions, trials,
+        ...(notKept.length ? { notKept, hint: "Trial failed. The previous versions and shared dependencies are unchanged. Inspect the current page before correcting the steps." } : {}),
         next: "Any later session that opens this site gets these actions and the guide in siteMemory." };
     }
     if (method === "action.run") {
       if (!page) throw new Error("sessionId required");
       const identified = params.siteId
-        ? { loaded: await (await import("../engine/site-loader")).loadSite(this.config, params.siteId) }
-        : await identifySite(this.config, page);
-      if (!identified) throw new Error("No registered site matches the current page");
-      return runKnownAction(this.config, page, identified.loaded, {
+        ? { loaded: await (await import("../engine/site-loader")).loadSite(this.knowledge, params.siteId) }
+        : await identifySite(this.knowledge, page);
+      if (!identified) return { ok: false, execution: "not_started", reason: "site_mismatch", fallbackRequired: true,
+        fallback: { mode: "observe", sessionId: params.sessionId, hint: "Inspect this tab and continue using the current site controls." } };
+      const result = await runKnownAction(this.knowledge, page, identified.loaded, {
         sessionId: params.sessionId,
         actionId: params.actionId,
         input: params.input || {},
         confirmed: Boolean(params.confirmed),
       });
+      if (!("fallbackRequired" in result && result.fallbackRequired)) return result;
+      const blocked = "failureClass" in result && ["auth", "blocking", "network", "timeout"].includes(result.failureClass || "");
+      const uncertain = "execution" in result && ["outcome_unknown", "partial"].includes(result.execution || "");
+      const write = "risk" in result && result.risk && result.risk !== "read";
+      const fallback = blocked
+        ? { mode: "pause", hint: "Resolve the environment first. Do not replay or rewrite the saved steps." }
+        : uncertain || write || ("confirmationRequired" in result && result.confirmationRequired)
+          ? { mode: "verify", hint: "Check the current state and authorization before any further action. Do not replay the sequence." }
+          : { mode: "observe", hint: "Take a fresh snapshot in this same session. Continue from live controls without the failed script, then verify." };
+      return { ...result, fallback: { ...fallback, sessionId: params.sessionId } };
     }
 
     throw new Error(`Unknown RPC method: ${method}`);
@@ -990,6 +1112,20 @@ export class BrowserDaemon extends ProfileWorker {
   private tasks = new Map<string, { gate: Gate; references: number }>();
   private selection = new Gate();
   private catalog = new ProfileCatalog(this.config);
+  // Keep closed-session status and optional draft acceptance scoped to the original task and profile.
+  private closedDrafts = new Map<string, { owner?: string; until: number; ids: Set<string>; home: AppConfig }>();
+
+  private async acceptClosedDraft(params: any) {
+    const { sessionId, owner, accept, notes, remove } = params;
+    const grant = this.closedDrafts.get(sessionId);
+    if (!grant || grant.owner !== owner || grant.until <= Date.now() || !Array.isArray(accept) || !accept.length
+      || notes?.length || remove?.length || accept.some(id => !grant.ids.has(id))) {
+      throw refused("Expired or unavailable draft. Only offered facts from this task can be accepted after close.");
+    }
+    const accepted = await acceptDraft(grant.home, sessionId, accept);
+    for (const id of accepted.accepted) grant.ids.delete(id);
+    return { ok: true, accepted };
+  }
 
   private allWorkers() { return [this, ...this.workers.values()]; }
 
@@ -1047,7 +1183,7 @@ export class BrowserDaemon extends ProfileWorker {
 
   private async routeReady(method: string, params: any): Promise<any> {
     const { owner, sessionId, profile } = params;
-    if (method === "health") return { status: "ok", pid: process.pid, profiles: true, taskQueue: true };
+    if (method === "health") return { status: "ok", pid: process.pid, profiles: true, taskQueue: true, scopedReads: true, selectDates: true, fillTravel: true, attachFiles: true, memoryV2: true, privateLearning: true, sharedLearning: true };
     if (method === "browser.profiles") {
       const preference = await this.catalog.preference();
       const { managed, personal } = await this.catalog.list(preference);
@@ -1093,11 +1229,26 @@ export class BrowserDaemon extends ProfileWorker {
     }
     if (sessionId) {
       const worker = this.allWorkers().find(w => w.sessions?.has(sessionId));
-      if (!worker && ["learning.status", "learning.finish"].includes(method)) return this.runCommand(method, params);
+      if (!worker && method === "memory.save") return serial("draft:" + sessionId, () => this.acceptClosedDraft(params));
+      if (!worker && ["learning.status", "learning.finish"].includes(method)) {
+        const closed = this.closedDrafts.get(sessionId);
+        if (!closed || closed.owner !== owner || closed.until <= Date.now()) throw refused("Expired or unavailable session.");
+        if (method === "learning.status") return learningStatus(closed.home, sessionId);
+        return finishLearning(closed.home, sessionId, params.input || { taskStatus: params.taskStatus, decision: params.decision, reason: params.reason });
+      }
       if (!worker) throw refused(`Unknown session: ${sessionId}. Open a new session with session_open. Do not restart the browser.`);
       if (!worker.sessions!.owns(sessionId, owner)) throw refused("This session belongs to another task.");
       if (profile !== undefined) throw refused("Use a session ID or a profile name, not both.");
-      return worker.runCommand(method, params);
+      const home = method === "session.close" ? worker.knowledge : undefined;
+      const result = await worker.runCommand(method, params);
+      if (home && method === "session.close") {
+        const now = Date.now();
+        for (const [id, grant] of this.closedDrafts) {
+          if (grant.until <= now || this.closedDrafts.size >= 128) this.closedDrafts.delete(id);
+        }
+        this.closedDrafts.set(sessionId, { owner, home, until: now + 10 * 60_000, ids: new Set(result?.siteMemory?.draft?.map((f: any) => f.id) || []) });
+      }
+      return result;
     }
     if (method === "session.open" || profile !== undefined) {
       const runtime = await this.catalog.resolve(await this.catalog.preference(), profile);
@@ -1134,10 +1285,18 @@ export class BrowserDaemon extends ProfileWorker {
     if (this.chrome.connected()) await this.syncContext();
     else await this.restoreRunning();
     if (!this.isolatedLauncher) await cleanupIsolatedLeftovers(this.config).catch(() => {});
-    const maintain = () => Promise.all(this.allWorkers().map(w => w.gate.exclusive(async () => {
-      await w.sweepTabs();
-      await w.releaseIdle();
-    })));
+    // Coalesce maintenance per profile while a long action or a shutdown holds its gate.
+    const sweeping = new Set<ProfileWorker>();
+    const maintain = () => Promise.all(this.allWorkers().map(async w => {
+      if (sweeping.has(w)) return;
+      sweeping.add(w);
+      try {
+        await w.gate.exclusive(async () => {
+          await w.sweepTabs();
+          await w.releaseIdle();
+        });
+      } finally { sweeping.delete(w); }
+    }));
     await maintain();
     this.sweepTimer = setInterval(() => { void maintain().catch(error => console.warn("Tab maintenance:", error.message)); }, 60_000);
     this.sweepTimer.unref?.();

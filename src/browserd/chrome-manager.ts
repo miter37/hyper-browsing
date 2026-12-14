@@ -1,3 +1,4 @@
+import { closeWithin } from "./close-timeout";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import os from "node:os";
@@ -1028,8 +1029,8 @@ export class ChromeManager {
     const browser = this.browser;
     if (browser.isConnected()) {
       try {
-        const cdp = await browser.newBrowserCDPSession();
-        await cdp.send("Browser.close");
+        const cdp = await closeWithin(browser.newBrowserCDPSession());
+        await closeWithin(cdp.send("Browser.close"));
       } catch (error) {
         // Closing the last visible tab can win the race with Browser.close.
         if (browser.isConnected()) throw error;

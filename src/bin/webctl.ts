@@ -61,7 +61,7 @@ function timeoutFlag(): number | undefined {
 // --input-file avoids shell JSON quoting (PowerShell strips the inner quotes of --input '{"a":"b"}').
 async function actionInput(): Promise<Record<string, unknown>> {
   const file = flag("input-file");
-  if (file) return JSON.parse(await fs.readFile(file, "utf8"));
+  if (file) return JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
   const raw = flag("input");
   return raw ? JSON.parse(raw) : {};
 }
@@ -89,6 +89,10 @@ Daemon/session:
 
 Discovery primitives (same browser session):
   webctl snapshot --session ID [--save] [--query TEXT] [--limit N]
+  webctl file-inputs --session ID [--frame KEY]
+  webctl attach-files --session ID --ref e12 (--file ABSOLUTE_PATH | --input-file files.json) [--chooser] [--frame KEY] --confirm
+  webctl fill-travel --session ID --input-file trip.json [--frame KEY]
+  webctl select-dates --session ID --input-file dates.json [--frame KEY]
   webctl verify --session ID --input-file checks.json
   webctl screenshot --session ID [--full-page]
   webctl network start --session ID
@@ -102,11 +106,13 @@ Discovery primitives (same browser session):
   webctl select --session ID <locator flags> --option "Text"            # native <select> or custom dropdown
   webctl press --session ID [<locator flags>] --key KEY
   webctl extract --session ID <locator flags> [--read text|value|attribute] [--attribute NAME] [--all [--limit N]] [--learn]
-  webctl list --session ID [--query TEXT] [--limit N]                    # repeated items (results, cards, rows)
+  webctl list --session ID [--query TEXT] [--selector CSS] [--offset N] [--limit N]                    # repeated items (results, cards, rows)
   webctl dismiss-annoyances --session ID [--force-hide]
   webctl forms --session ID
   webctl diff --session ID --before SNAPSHOT_FILE_OR_JSON
   webctl api-sniff --session ID [--duration-ms MS]
+  webctl wait-for --session ID (--css CSS | --text TEXT) [--state visible|hidden|attached|detached] [--timeout-ms MS]
+  --frame KEY    scope element actions and reads to a frame listed in snapshot
   webctl wait-idle --session ID [--timeout-ms MS]
 
 Knowledge/known mode:
@@ -182,6 +188,18 @@ async function main() {
   if (a === "session" && b === "close") return print(await client.call("session.close", { sessionId: required("session") }));
 
   if (a === "snapshot") return print(await client.call("page.snapshot", { sessionId: required("session"), save: boolFlag("save"), query: flag("query"), limit: flag("limit") }));
+  if (a === "file-inputs") return print(await client.call("page.fileInputs", {sessionId:required("session")}));
+  if (a === "attach-files") {
+    const ref = required("ref");
+    locatorFromFlags();
+    if ([flag("file"),flag("input"),flag("input-file")].filter(Boolean).length !== 1)
+      throw new Error("Use exactly one of --file, --input-file or --input.");
+    const files = flag("file") ? [flag("file")] : (await actionInput()).files;
+    return print(await client.call("page.attachFiles", {sessionId:required("session"), ref, files,
+      chooser:boolFlag("chooser"), confirmed:boolFlag("confirm")}));
+  }
+  if (a === "fill-travel") return print(await client.call("page.fillTravel", { sessionId: required("session"), input: await actionInput() }));
+  if (a === "select-dates") return print(await client.call("page.selectDates", { sessionId: required("session"), input: await actionInput() }));
   if (a === 'verify') return print(await client.call('page.verify',{sessionId:required('session'),input:flag('input')||flag('input-file')?await actionInput():{checks:[]}}));
   if (a === "screenshot") return print(await client.call("page.screenshot", { sessionId: required("session"), fullPage: boolFlag("full-page") }));
   if (a === "network" && b === "start") return print(await client.call("network.start", { sessionId: required("session") }));
@@ -197,7 +215,7 @@ async function main() {
     return print(await client.call("page.fill", { sessionId: required("session"), ...targetFlags(), value, submit: boolFlag("submit"), observe: boolFlag("observe") }));
   }
   if (a === "select") return print(await client.call("page.select", { sessionId: required("session"), ...targetFlags(), option: required("option"), observe: boolFlag("observe") }));
-  if (a === "list") return print(await client.call("page.list", { sessionId: required("session"), query: flag("query"), limit: flag("limit") }));
+  if (a === "list") return print(await client.call("page.list", { sessionId: required("session"), offset: flag("offset"), selector: flag("selector"), query: flag("query"), limit: flag("limit") }));
   if (a === "press") {
     const hasTarget = ["role", "testid", "text", "label", "placeholder", "css", "ref"].some(x=>argv.includes('--'+x));
     return print(await client.call("page.press", { sessionId: required("session"), ...(hasTarget?targetFlags():{timeoutMs:timeoutFlag()}), key: required("key"), confirmed: boolFlag("confirm"), observe: boolFlag("observe") }));
@@ -259,6 +277,7 @@ async function main() {
 
   if (a === "learning" && b === "status") return print(await learningStatus(config, required("session")));
   if (a === "learning" && b === "finish") return print(await finishLearning(config, required("session"), await actionInput()));
+  if (a === "learning" && b === "report") return print(await client.call("learning.report", { sessionId: required("session") }));
   if (a === "learning" && b === "notes") return print(await client.call(c === "save" ? "learning.notes.save" : "learning.notes", {
     sessionId: required("session"), capability: flag("capability"), input: c === "save" ? await actionInput() : undefined,
   }));

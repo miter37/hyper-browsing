@@ -5,10 +5,11 @@
 ### Headless by default — reveal it when a human needs to see it
 
 The browser runs **headless (no visible window) by default.** A browser launch failure,
-navigation failure, a confirmed blocked page, or persistent loading automatically attempts headed mode
+navigation failure or persistent loading can trigger headed mode
 once. Read commands and explicitly requested navigation retry once there. Writes, saved
 actions, batches and old element references require fresh observation instead of replay.
 Ambiguous/invalid/stale targets and confirmation refusals do not trigger a restart.
+A verification challenge, access denial or rate limit stops automatic retries. Respect the site's access rules and any Retry-After response.
 Use the visible window when a person needs to interact with the page:
 
 ```bash

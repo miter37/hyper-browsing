@@ -29,6 +29,8 @@ export interface RunActionOptions {
   confirmed?: boolean;
   expectedRevision?: string;
   validationOnly?: boolean;
+  /** Check a candidate before publication without updating any live evidence or selectors. */
+  trial?: boolean;
 }
 
 function resolveUrl(page: Page, template: string): string {
@@ -37,11 +39,23 @@ function resolveUrl(page: Page, template: string): string {
 }
 
 class StepExecutionError extends Error {
-  constructor(public steps: Record<string, any>[], public result: Record<string, any>) { super(`Saved step failed: locator/action ${result.reason || "unknown"}`); }
+  constructor(public steps: Record<string, any>[], public result: Record<string, any>) { super(`Saved step failed: ${result.reason || "unknown"}`); }
 }
 // Elements a run found again with a looser strategy: saved once the run is verified.
 type Healed = Array<{ element: string; strategy: any }>;
 const LOOKUP_FAILURES = ["no_match", "hidden_only", "not_found", "ambiguous"];
+function stepFailure(step: Record<string, any>): string {
+  if (["auth", "blocking", "network", "structure"].includes(step.reason)) return step.reason;
+  if (["verification_required", "rate_limited", "input_paused"].includes(step.reason)) return "blocking";
+  if (step.execution === "outcome_unknown") return "unknown";
+  if (LOOKUP_FAILURES.includes(step.reason)) return "locator";
+  if (step.reason === "script_error") {
+    const cause = classifyError(step.error);
+    return cause === "unknown" ? "structure" : cause;
+  }
+  return classifyError(step.reason);
+}
+
 async function runDeclarative(page: Page, site: SiteDefinition, steps: any[], input: Record<string, unknown>, confirmed?: boolean, healed?: Healed) {
   const results: Record<string, any>[] = [];
   for (const step of steps) {
@@ -50,7 +64,7 @@ async function runDeclarative(page: Page, site: SiteDefinition, steps: any[], in
       if (!template) throw new Error(`Unknown URL template: ${step.urlTemplate}`);
       const result = await navigate(page, resolveUrl(page, interpolateUrl(template, input)));
       results.push({ op: "goto", execution: "completed", ...result });
-      if ((result.status || 0) >= 400 && result.interstitial !== "passed") throw new StepExecutionError(results, { ok: false, reason: result.status === 401 ? "auth" : [403, 429].includes(result.status || 0) ? "blocking" : "network", execution: "completed" });
+      if ((result.status || 0) >= 400 && result.interstitial !== "passed") throw new StepExecutionError(results, { ok: false, reason: result.status === 401 ? "auth" : [403, 429].includes(result.status || 0) ? "blocking" : [404, 410].includes(result.status || 0) && !template.includes("{") ? "structure" : "network", execution: "completed" });
     } else if (["click", "fill", "select", "press"].includes(step.op)) {
       const element = step.element ? site.elements[step.element] : undefined;
       if (step.element && !element) throw new Error(`Unknown element: ${step.element}`);
@@ -59,10 +73,11 @@ async function runDeclarative(page: Page, site: SiteDefinition, steps: any[], in
         option: step.op === "select" ? interpolate(step.value, input) : undefined, key: step.key };
       let result: any = await executePrimitive(page, step.op, { element, ...stepParams });
       // The saved control was not found: look for it again, more loosely, before giving up.
-      if (!result.ok && element && healed && LOOKUP_FAILURES.includes(result.reason) && result.execution !== "outcome_unknown") {
+      if (!result.ok && element && healed && ["no_match", "not_found"].includes(result.reason) && result.execution === "not_started") {
         const strategy = await rescueElement(page, element, result, input).catch(() => undefined);
         if (strategy) {
           const retry: any = await executePrimitive(page, step.op, { locator: strategy, ...stepParams });
+          result = retry;
           if (retry.ok) { healed.push({ element: step.element, strategy }); result = { ...retry, healedWith: strategy }; }
         }
       }
@@ -115,11 +130,11 @@ export async function runKnownAction(config: AppConfig, page: Page, loaded: Load
     return { ok: false, revision, validationSkipped: true, reason: "not_pure_extraction", stage: "preflight" };
   }
   const recovery = await assetStatus(config, loaded.definition.site.id, options.actionId, revision);
-  if (recovery.suspended) return { ok: false, revision, recovery, fallbackRequired: true, stage: "preflight", retryPolicy: "observe-and-repair; do not replay suspended version" };
+  if (recovery.suspended) return { ok: false, execution: "not_started", reason: "suspended_revision", revision, recovery, fallbackRequired: true, stage: "preflight", retryPolicy: "observe-and-repair; do not replay suspended version" };
   try { return await executeKnownAction(config, page, loaded, options, revision); }
   catch (error: any) {
     const failureClass = classifyError(error);
-    await recordAssetFailure(config, loaded.definition.site.id, options.actionId, revision, failureClass, options.sessionId).catch(() => {});
+    if (!options.trial) await recordAssetFailure(config, loaded.definition.site.id, options.actionId, revision, failureClass, options.sessionId).catch(() => {});
     return { ok: false, revision, executionError: error?.message || String(error), failureClass,
       recovery: await assetStatus(config, loaded.definition.site.id, options.actionId, revision),
       fallbackRequired: true, stage: "preflight", retryPolicy: "verify writes before retry; observe current page" };
@@ -184,7 +199,7 @@ async function executeKnownAction(config: AppConfig, page: Page, loaded: LoadedS
   let steps: Record<string, any>[] = [];
   try {
     if (implementation.kind === "declarative") {
-      steps = await runDeclarative(page, site, implementation.steps, options.input, options.confirmed, healed);
+      steps = await runDeclarative(page, site, implementation.steps, options.input, options.confirmed, risk === "read" && !options.trial ? healed : undefined);
       const scripted = scriptResult(steps);
       if (scripted) returned = scripted.value;
     } else {
@@ -234,9 +249,12 @@ async function executeKnownAction(config: AppConfig, page: Page, loaded: LoadedS
   const ok = !executionError && applied;
   const verificationError = verification.details.find((d: any) => d.error)?.error;
   const failedStep = executionError instanceof StepExecutionError ? executionError.result : undefined;
-  const failureClass = executionError ? failedStep?.confirmationRequired ? "confirmation" : ["auth", "blocking", "network"].includes(failedStep?.reason) ? failedStep!.reason : classifyError(executionError) : applied ? undefined :
-    (await environmentFailure(page)) || (verification.outcome === "UNKNOWN" ? classifyError(verificationError || "unknown verification") : "verification");
-  await appendMetric(config, {
+  const failureClass = ok ? undefined : failedStep?.confirmationRequired ? "confirmation"
+    : await environmentFailure(page).catch(() => undefined)
+      || (failedStep ? stepFailure(failedStep) : executionError ? classifyError(executionError)
+        : verification.outcome === "UNKNOWN" ? classifyError(verificationError || "unknown verification")
+        : scripted && !verify.length ? "empty_result" : "verification");
+  if (!options.trial) await appendMetric(config, {
     timestamp: new Date().toISOString(),
     sessionId: options.sessionId,
     site: site.site.id,
@@ -259,11 +277,11 @@ async function executeKnownAction(config: AppConfig, page: Page, loaded: LoadedS
   }
   const repair = !ok && failedStep?.element && site.elements[failedStep.element] && LOOKUP_FAILURES.includes(failedStep.reason)
     ? repairBrief(site.site.id, failedStep.element, site.elements[failedStep.element], failedStep) : undefined;
-  if (ok && applied) await recordAssetSuccess(config, site.site.id, options.actionId, revision, options.sessionId).catch(() => {});
-  else if (failureClass) await recordAssetFailure(config, site.site.id, options.actionId, revision, failureClass, options.sessionId).catch(() => {});
+  if (!options.trial && ok && applied) await recordAssetSuccess(config, site.site.id, options.actionId, revision, options.sessionId).catch(() => {});
+  else if (!options.trial && failureClass) await recordAssetFailure(config, site.site.id, options.actionId, revision, failureClass, options.sessionId).catch(() => {});
 
   let promotion;
-  if (ok && applied && semanticVerified) {
+  if (!options.trial && ok && applied && semanticVerified) {
     promotion = await promoteAfterSuccess(config, loaded, options.actionId, variant, lifecycle, Boolean(variantSpec), revision).catch(() => undefined);
   }
 
@@ -288,8 +306,9 @@ async function executeKnownAction(config: AppConfig, page: Page, loaded: LoadedS
     semanticVerified,
     recovery: await assetStatus(config, site.site.id, options.actionId, revision),
     fallbackRequired: !ok,
-    execution: failedStep?.execution || (executionError ? "outcome_unknown" : "completed"),
+    execution: failedStep?.execution === "not_started" && steps.slice(0, -1).some(s => s.execution === "completed")
+      ? "partial" : failedStep?.execution || (executionError ? "outcome_unknown" : "completed"),
     confirmationRequired: Boolean(failedStep?.confirmationRequired),
-    retryPolicy: isWriteLike(risk) ? "verify-before-retry; no blind retry" : "caller may retry after classifying transient failure",
+    retryPolicy: isWriteLike(risk) ? "verify-before-retry; no blind retry" : "observe the current tab first. Never replay a suspended revision",
   };
 }

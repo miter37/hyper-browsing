@@ -6,10 +6,12 @@ import { referencesFor, targetFor, type ActionTarget } from "../runtime/referenc
 import { resolveElement, LocatorResolutionError } from "./locators";
 import type { ElementDefinition } from "../schema/site";
 import { watchPopups } from './popups';
-import { waitBeforeInput } from './input-pacing';
+import { waitBeforeInput, pacedInput, InputPaused } from './input-pacing';
 
 /** Agent-driven actions fail fast instead of Playwright's 30 s default; `--timeout-ms` overrides. */
 export const DEFAULT_ACTION_TIMEOUT_MS = 5000;
+
+export class CoveredLinkError extends Error {}
 
 export type ActionKind = "click" | "hover" | "fill" | "press" | "extract" | "select";
 
@@ -227,7 +229,21 @@ export async function actOn<T>(
   authorize?: (target: ActionTarget) => Promise<Record<string, any> | undefined>,
   pinnedTarget?: ActionTarget,
 ): Promise<Record<string, any>> {
-  if (kind !== 'extract') await waitBeforeInput();
+  const run = () => actNow(page, kind, params, act, authorize, pinnedTarget);
+  if (kind === "extract") return run();
+  try { return await pacedInput(page, run); }
+  catch (error) {
+    if (error instanceof InputPaused) return {ok:false, execution:"not_started", reason:error.reason, retryAfterMs:error.retryAfterMs};
+    throw error;
+  }
+}
+
+async function actNow<T>(
+  page: Page, kind: ActionKind, params: ActParams,
+  act: (locator: ActionTarget, timeoutMs: number) => Promise<T>,
+  authorize?: (target: ActionTarget) => Promise<Record<string, any> | undefined>,
+  pinnedTarget?: ActionTarget,
+): Promise<Record<string, any>> {
   const timeoutMs = Number(params.timeoutMs) > 0 ? Number(params.timeoutMs) : DEFAULT_ACTION_TIMEOUT_MS;
   let target: { locator: ActionTarget; resolvedBy?: string; equivalentMatches?: number };
   if (pinnedTarget) { target = { locator: pinnedTarget }; } else if (params.element) {
@@ -318,6 +334,11 @@ export async function actOn<T>(
     value = await act(target.locator, timeoutMs);
   } catch (error) {
     nav.stop();
+    if (error instanceof CoveredLinkError) {
+      return { ...resolved, ok: false, reason: "intercepted", execution: "not_started",
+        hint: "A separate control covers this link. Inspect the current page for another link to the same destination. Do not click the covering control." };
+    }
+    if (error instanceof InputPaused) return { ok:false, reason:error.reason, execution:"partial", retryAfterMs:error.retryAfterMs };
     const failure: Record<string, any> = { ok: false, ...classifyActionError(error), ...resolved, execution: (error as any)?.notStarted ? "not_started" : "outcome_unknown" };
     // Playwright gave up before pressing: the page received nothing.
     if (failure.notSent) { failure.execution = "not_started"; delete failure.notSent; }
@@ -436,7 +457,7 @@ export async function chooseOption(page: Page, locator: ActionTarget, option: st
   // Custom dropdown: open it, then click the visible option with that name.
   await locator.click({ timeout: timeoutMs });
   await settle(page, { quietMs: 200, maxMs: 1000 });
-  await waitBeforeInput();
+  await waitBeforeInput(page);
   const pools = [
     page.getByRole("option", { name: option, exact: true }),
     page.getByRole("menuitem", { name: option, exact: true }),
@@ -471,7 +492,7 @@ export async function fillOrSelect(page: Page, kind: "fill" | "select", params: 
       return { kind: "choice", actual: await chooseOption(page, locator, wanted, timeout) };
     }
     await locator.fill(wanted, { timeout });
-    if (params.submit) await waitBeforeInput();
+    if (params.submit) await waitBeforeInput(page);
     const read = await locator.evaluate((el) => {
       const input = el as HTMLInputElement;
       const auto = String(el.getAttribute("autocomplete") || "").toLowerCase();
@@ -487,6 +508,7 @@ export async function fillOrSelect(page: Page, kind: "fill" | "select", params: 
       catch (error) {
         // Suggestion lists often re-render the field after typing. If the focused field still holds the text, Enter
         // goes there; otherwise nothing was pressed and the caller may act again.
+        await waitBeforeInput(page);
         const focused = await page.evaluate((w) => {
           const el = document.activeElement as HTMLInputElement | null;
           return Boolean(el && ("value" in el) && String(el.value).replace(/\s+/g, " ").trim() === w);
@@ -545,9 +567,9 @@ export async function fillOrSelect(page: Page, kind: "fill" | "select", params: 
 /** Back/forward in history; Alt+Arrow key presses do not navigate in headless Chrome. */
 export async function goHistory(page: Page, direction: "back" | "forward", timeoutMs = 10_000) {
   const before = page.url();
-  const response = direction === "back"
-    ? await page.goBack({ timeout: timeoutMs, waitUntil: "commit" }).catch(() => null)
-    : await page.goForward({ timeout: timeoutMs, waitUntil: "commit" }).catch(() => null);
+  const response = await pacedInput(page, () => direction === "back"
+    ? page.goBack({ timeout: timeoutMs, waitUntil: "commit" }).catch(() => null)
+    : page.goForward({ timeout: timeoutMs, waitUntil: "commit" }).catch(() => null));
   await page.waitForLoadState("domcontentloaded", { timeout: 3000 }).catch(() => {});
   await settle(page, { quietMs: 300, maxMs: 1500 });
   const url = page.url();

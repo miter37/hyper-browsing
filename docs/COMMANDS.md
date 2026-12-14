@@ -26,11 +26,16 @@ webctl session close --all           # close all tabs of this task across profil
 
 # --- look at the page (read-only, always safe) --------------------------
 webctl snapshot --session ID [--save] [--query "검색어"] [--limit N]   # live DOM elements (incl. shadow DOM); --query searches the whole page, best matches first
-webctl list --session ID [--query TEXT] [--limit N]   # read repeated items (search results, cards, rows): title, href, text
+webctl list --session ID [--query TEXT] [--selector CSS] [--offset N] [--limit N]   # read repeated items (search results, cards, rows): title, href, text
+webctl file-inputs --session ID [--frame KEY]
+webctl attach-files --session ID --ref e12 (--file ABSOLUTE_PATH | --input-file files.json) [--chooser] [--frame KEY] --confirm   # see ATTACHMENTS.md
+webctl fill-travel --session ID --input-file trip.json [--frame KEY]   # see TRAVEL.md
+webctl select-dates --session ID --input-file dates.json [--frame KEY]   # see CALENDAR.md
+webctl wait-for --session ID (--text TEXT | --css CSS) [--state visible|hidden|attached|detached] [--timeout-ms MS]
+# Use --frame KEY from snapshot on element actions, list, snapshot, forms, scroll, wait-for or verify.
 webctl screenshot --session ID [--full-page]
 webctl dismiss-annoyances --session ID     # auto-close cookie banners, modals & popups
 webctl wait-idle --session ID              # wait until the DOM stops changing (actions already settle by themselves)
-webctl wait-for --session ID (--text "..." | --css "...") [--timeout-ms 5000] # wait until specific element appears
 webctl forms --session ID                  # analyze all forms, inputs, and submit buttons
 webctl diff --session ID --before FILE     # compare before/after snapshot to detect changes & errors
 webctl api-sniff --session ID              # capture clean JSON API calls from backend
@@ -136,9 +141,7 @@ legend), `selectedText`, `checked`, custom comboboxes (`role: "combobox"`) and `
 secret fields (password, card, one-time code) show `[HIDDEN]`.
 
 실행 응답의 execution은 not_started / completed / outcome_unknown입니다. learning_pending은 작업 종료를 막지 않습니다. 자세한 정책은 learning status로 조회합니다.
-Visiting a site no longer creates `sites/<site>/`; it is created when you encode knowledge (`site init`,
-`extract --learn`). `identify` reports `known: true` only when the site has actions/URL templates/extractors, and
-lists its actions.
+방문만으로 사이트 정의를 생성하지 않습니다. 브라우저에서 학습한 동작과 가이드는 로컬 런타임에 저장하고 같은 런타임의 프로필이 공유합니다. `site init`은 배포할 사이트 정의를 만드는 개발용 명령입니다. 현재 사이트의 종료된 세션 통계는 `webctl learning report --session ID`로 확인합니다.
 
 
 ## 요소 참조와 일회성 배치

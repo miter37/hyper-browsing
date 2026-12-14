@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Frame, Page } from "playwright";
 
 // Element lookups and page scripts run inside the chosen frame; everything about the tab itself (URL, history,
@@ -25,13 +26,38 @@ export function frameView(page: Page, frame: Frame): Page {
   return view;
 }
 
-/** A frame by its name, or by a part of its URL. */
-export function findFrame(page: Page, key: string): Frame | undefined {
-  const frames = page.frames().filter((f) => f !== page.mainFrame() && !f.isDetached());
-  return frames.find((f) => f.name() === key) || frames.find((f) => f.url().includes(key));
+// An opaque key belongs to one observed frame document. Never resolve stale keys by URL or sibling order.
+const keys = new WeakMap<Frame, string>();
+const watching = new WeakSet<Page>();
+export const isFrameKey = (key: unknown) => typeof key === "string" && key.startsWith("@frame-");
+
+function documentKey(page: Page, frame: Frame): string {
+  if (!watching.has(page)) {
+    watching.add(page);
+    page.on("framenavigated", f => { keys.delete(f); });
+  }
+  let key = keys.get(frame);
+  if (!key) {
+    key = "@frame-" + randomUUID();
+    keys.set(frame, key);
+  }
+  return key;
 }
 
-export interface FrameInfo { frame: string; url: string; width: number; height: number }
+export function matchingFrames(page: Page, key: string): Frame[] {
+  if (!key.trim()) return [];
+  const frames = page.frames().filter(f => f !== page.mainFrame() && !f.isDetached());
+  if (isFrameKey(key)) return frames.filter(f => keys.get(f) === key);
+  const named = frames.filter(f => f.name() === key);
+  return named.length ? named : frames.filter(f => f.url().includes(key));
+}
+
+export function findFrame(page: Page, key: string): Frame | undefined {
+  const matches = matchingFrames(page, key);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export interface FrameInfo { frame: string; url: string; title?: string; width: number; height: number }
 
 // Ad slots: hosts of ad exchanges, ad-server paths and frame names, and the standard IAB banner sizes on a frame
 // from another site. Such frames never hold the content a task is about, so they are counted, not listed.
@@ -55,15 +81,26 @@ export async function classifyFrames(page: Page, minArea = 20000): Promise<{ fra
   const out: FrameInfo[] = [];
   let adFrames = 0;
   for (const f of page.frames()) {
-    if (f === page.mainFrame() || f.isDetached() || !/^https?:/.test(f.url())) continue;
-    const box = await f.frameElement().then((el) => el.boundingBox()).catch(() => null);
+    if (f === page.mainFrame() || f.isDetached() || !/^(https?:|about:(?:srcdoc|blank))/.test(f.url())) continue;
+    const element = await f.frameElement().catch(() => null);
+    if (!element) continue;
+    const [box, title] = await Promise.all([
+      element.boundingBox().catch(() => null),
+      element.getAttribute("title").catch(() => null),
+    ]).finally(() => element.dispose().catch(() => {}));
     if (!box || box.width * box.height < minArea) continue;
     if (isAdFrame(page, f, box)) { adFrames++; continue; }
     // Ad and widget frames often carry generated names (markup, JSON, long ids): name a frame by its address then.
     let key = /^[\w.:-]{1,40}$/.test(f.name()) ? f.name() : "";
     if (!key) { try { const u = new URL(f.url()); key = u.host + u.pathname; } catch { key = f.url(); } }
-    let url = f.url(); try { const u = new URL(url); url = u.origin + u.pathname; } catch {}
-    out.push({ frame: key.slice(0, 80), url: url.slice(0, 120), width: Math.round(box.width), height: Math.round(box.height) });
+    let url = f.url();
+    if (/^https?:/.test(url)) {
+      const u = new URL(url);
+      url = u.origin + u.pathname;
+    }
+    key = key.slice(0, 80);
+    if (isFrameKey(key) || findFrame(page, key) !== f) key = documentKey(page, f);
+    out.push({ frame: key, url: url.slice(0, 120), title: title?.slice(0, 100) || undefined, width: Math.round(box.width), height: Math.round(box.height) });
   }
   return { frames: out.slice(0, 6), adFrames };
 }
@@ -72,4 +109,4 @@ export async function listFrames(page: Page, minArea = 20000): Promise<FrameInfo
   return (await classifyFrames(page, minArea)).frames;
 }
 
-export const FRAME_HINT = "Part of this page is inside frames (listed in frames). Its content is not in this result: pass frame (a name or URL part from frames) to snapshot, list_items, read_text, click or fill to work inside it.";
+export const FRAME_HINT = "Part of this page is inside frames (listed in frames). Its content is not in this result: pass the exact frame value from frames to snapshot, list_items, read_text, click or fill to work inside it.";

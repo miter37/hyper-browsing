@@ -1,4 +1,4 @@
-import type { Page, ElementHandle, JSHandle, Locator } from "playwright";
+import type { Frame, Page, ElementHandle, JSHandle, Locator } from "playwright";
 import type { SnapshotElement } from "./snapshot";
 import type { LocatorStrategy } from "../schema/site";
 
@@ -11,14 +11,14 @@ export const REFERENCE_GUARD = `(el) => {
     const heading = parent.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"]');
     context.push({id:parent.id,key:parent.getAttribute('data-key'),item:parent.getAttribute('data-id'),name:parent.getAttribute('aria-label'),labelled:labelled(parent),heading:clean(heading?.textContent)});
   }
-  return JSON.stringify({tag:el.tagName,id:el.id,item:el.getAttribute('data-id'),key:el.getAttribute('data-key'),role:el.getAttribute('role'),name:el.getAttribute('aria-label'),labelled:labelled(el),href:el.getAttribute('href'),testId:el.getAttribute('data-testid'),placeholder:el.getAttribute('placeholder'),type:el.getAttribute('type'),text:/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)?null:clean(el.textContent),label:clean(el.labels?.[0]?.textContent),context});
+  return JSON.stringify({tag:el.tagName,id:el.id,item:el.getAttribute('data-id'),key:el.getAttribute('data-key'),role:el.getAttribute('role'),name:el.getAttribute('aria-label'),labelled:labelled(el),href:el.getAttribute('href'),testId:el.getAttribute('data-testid'),placeholder:el.getAttribute('placeholder'),type:el.getAttribute('type'),
+    file:el.matches('input[type=file]') ? [el.accept,el.multiple,el.webkitdirectory,el.name,el.form?.action] : undefined,
+    text:/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)?null:clean(el.textContent),label:clean(el.labels?.[0]?.textContent),context});
 }`;
 let nextBlock = 1;
-const stores = new WeakMap<Page, ElementReferences>();
+const stores = new WeakMap<Page, Map<Frame, ElementReferences>>();
 // Each store issues refs from its own block of a million numbers, so a ref names its store (a page or a frame).
 const BLOCK = 1_000_000;
-const owners = new Map<number, WeakRef<ElementReferences>>();
-const blockOf = (ref: string) => Math.floor((Number(normalizeReference(ref).slice(1)) - 1) / BLOCK);
 export function normalizeReference(ref: string): string { return /^@?e\d+$/.test(ref) ? ref.replace(/^@/, '') : ref; }
 
 export function targetFor(handle: ElementHandle<HTMLElement | SVGElement>): ActionTarget {
@@ -35,10 +35,34 @@ export class ElementReferences {
   private state?: JSHandle;
   private generation = 0;
   private entries = new Map<string, { handle: ElementHandle<HTMLElement | SVGElement>; guard: string; metadata: SnapshotElement }>();
-  constructor(private page: Page) {
-    page.on("framenavigated", frame => { if (frame === page.mainFrame()) this.invalidate(); });
-    page.on("close", () => this.invalidate());
+  constructor(private page: Page) {}
+
+  static forPage(page: Page) {
+    const frame = page.mainFrame();
+    const tab = frame.page();
+    let frames = stores.get(tab);
+    if (!frames) {
+      const active = new Map<Frame, ElementReferences>();
+      stores.set(tab, active);
+      frames = active;
+      tab.on("framenavigated", f => active.get(f)?.invalidate());
+      tab.on("framedetached", f => {
+        active.get(f)?.invalidate();
+        active.delete(f);
+      });
+      tab.once("close", () => {
+        for (const store of active.values()) store.invalidate();
+        active.clear();
+      });
+    }
+    let store = frames.get(frame);
+    if (!store) {
+      store = new ElementReferences(page);
+      frames.set(frame, store);
+    }
+    return store;
   }
+
   private invalidate() {
     this.generation++;
     for (const entry of this.entries.values()) void entry.handle.dispose().catch(() => {});
@@ -50,7 +74,6 @@ export class ElementReferences {
     const generation = this.generation;
     if (!this.state) {
       const base = nextBlock; nextBlock += BLOCK;
-      owners.set(Math.floor((base - 1) / BLOCK), new WeakRef(this));
       const state = await this.page.evaluateHandle(base => ({ ids: new WeakMap(), next: base, max: base + 999999 }), base);
       if (generation !== this.generation) { await state.dispose(); throw new Error("Snapshot document changed; observe again"); }
       this.state = state;
@@ -59,7 +82,7 @@ export class ElementReferences {
   }
   retain(ref: string, handle: ElementHandle<HTMLElement | SVGElement>, guard: string, metadata: SnapshotElement, generation: number) {
     ref = normalizeReference(ref);
-    if (generation !== this.generation) { void handle.dispose(); return; }
+    if (generation !== this.generation) { void handle.dispose().catch(() => {}); return; }
     const old = this.entries.get(ref);
     if (old) void old.handle.dispose().catch(() => {});
     this.entries.delete(ref);
@@ -84,10 +107,11 @@ export class ElementReferences {
   async resolve(ref: string): Promise<{ locator: ActionTarget; resolvedBy: "reference" } | { ok: false; reason: "stale_ref"; execution: "not_started"; hint: string }> {
     ref = normalizeReference(ref);
     const entry = this.entries.get(ref);
-    if (!entry) {
-      // Observed in a frame, used without naming the frame: resolve it in the store that issued it.
-      const owner = owners.get(blockOf(ref))?.deref();
-      if (owner && owner !== this) return owner.resolve(ref);
+    // Only the top document may infer a child frame, and only inside this tab.
+    if (!entry && this.page.mainFrame().page() === this.page) {
+      for (const store of stores.get(this.page)?.values() ?? []) {
+        if (store !== this && store.entries.has(ref)) return store.resolve(ref);
+      }
     }
     const stale = { ok: false as const, reason: "stale_ref" as const, execution: "not_started" as const, hint: "The observed element is no longer valid. Take a fresh snapshot; do not substitute a similar element." };
     if (!entry) return stale;
@@ -97,7 +121,5 @@ export class ElementReferences {
   }
 }
 export function referencesFor(page: Page) {
-  let store = stores.get(page);
-  if (!store) { store = new ElementReferences(page); stores.set(page, store); }
-  return store;
+  return ElementReferences.forPage(page);
 }

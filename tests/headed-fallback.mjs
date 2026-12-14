@@ -30,11 +30,11 @@ test('uncertain click reveals but does not replay and requests observation',asyn
   const result=await daemon.dispatch('page.click',{sessionId:'s',locator:{text:'Send'},confirmed:true});
   assert.equal(result.execution,'outcome_unknown');assert.equal(result.headedFallback.retried,false);assert.equal(result.headedFallback.observationRequired,true);assert.deepEqual(count(),{switches:1,calls:1});
 });
-test('blocked session opens once and retries safe navigation in its existing session',async t=>{
+test('a verification challenge never restarts the browser or retries navigation',async t=>{
   const {daemon,count}=await fixture(t,[{id:'task_a',blocked:'captcha',url:'https://example.test'},{url:'https://example.test',title:'Ready'}]);
   const methods=[];const base=daemon.dispatchUnlocked;daemon.dispatchUnlocked=async(m,p)=>{methods.push([m,p.sessionId]);return base(m,p);};
   const result=await daemon.dispatch('session.open',{url:'https://example.test'});
-  assert.equal(result.id,'task_a');assert.deepEqual(methods,[['session.open',undefined],['page.goto','task_a']]);assert.equal(count().switches,1);
+  assert.equal(result.id,'task_a');assert.deepEqual(methods,[['session.open',undefined]]);assert.equal(count().switches,0);
 });
 test('invalid or ambiguous targets and confirmation refusals do not restart Chrome',async t=>{
   for(const failure of [{ok:false,reason:'ambiguous'},{ok:false,reason:'stale_ref'},{ok:false,confirmationRequired:true},{ok:false,reason:'invalid_target'}]){
@@ -58,7 +58,7 @@ test('headless startup failure attempts headed startup once',async t=>{
   manager.startLocked=async()=>{attempts++;if(attempts===1){manager.profile={managed:true,userDataDir:path.join(root,'profile')};throw new Error('CDP launch failed');}return {context:{},state:{headless:false},takeover:{}};};
   const result=await manager.start();assert.equal(attempts,2);assert.equal(result.state.headless,false);assert.equal(result.state.headedFallback.reason,'CDP launch failed');
 });
-test('real Chrome retries a read after a confirmed headless challenge in the same session',{timeout:60000},async t=>{
+test('real Chrome preserves the challenged session without a mode change or retry',{timeout:60000},async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'hb-real-headed-'));
   const server=http.createServer((req,res)=>{res.setHeader('content-type','text/html');res.end(req.headers['user-agent']?.includes('HeadlessChrome')?'<h1>Headless blocked content</h1>':'<h1>Ready</h1><p id="result">Headed result</p>');});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -71,7 +71,8 @@ test('real Chrome retries a read after a confirmed headless challenge in the sam
   assert.equal(chrome.getState().headless,true,JSON.stringify(chrome.getState()));
   await daemon.sessions.get(opened.id).setContent('<div role="dialog">Robot or human? Confirm that you are human.</div>');
   const result=await daemon.dispatch('page.extract',{sessionId:opened.id,locator:{css:'#result'}});
-  assert.equal(result.value,'Headed result',JSON.stringify(result));assert.equal(result.headedFallback.retried,true);assert.equal(chrome.getState().headless,false);
+  assert.equal(result.pageState?.blocked?.kind,'captcha',JSON.stringify(result));
+  assert.equal(result.headedFallback,undefined);assert.equal(chrome.getState().headless,true);
   assert.equal((await daemon.sessions.list())[0].id,opened.id);
 });
 test('session display restart reapplies viewport and locale preparation',async()=>{

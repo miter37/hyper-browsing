@@ -1,3 +1,4 @@
+import { closeWithin } from "./close-timeout";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -493,7 +494,10 @@ export class SessionStore {
   async close(id: string): Promise<void> {
     const rec = this.sessions.get(id);
     if (!rec) throw new Error(`Unknown session: ${id}`);
-    if (!rec.page.isClosed()) await rec.page.close();
+    if (!rec.page.isClosed()) {
+      try { await closeWithin(rec.page.close()); }
+      catch (error) { if (!rec.page.isClosed()) throw error; }
+    }
     this.sessions.delete(id); this.lastUsed.delete(id); this.scheduleSave();
   }
 

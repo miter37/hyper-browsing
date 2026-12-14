@@ -478,6 +478,8 @@ test('a covered title uses its observed point instead of an embedded write butto
 test('a write control over the observed title point is never substituted',async t=>{
  const {page}=await fixture(t,'<article style="position:relative;width:300px;height:100px"><a id="title" href="/item/1">Item one</a><a href="/item/1" style="position:absolute;inset:0"><button aria-label="Save item" style="position:absolute;left:0;top:0;width:90px;height:25px" onclick="event.preventDefault();window.saved=true"></button></a></article>');
  const result=await executePrimitive(page,'click',{locator:{css:'#title'},timeoutMs:300});
+ assert.equal(result.reason,'intercepted');
+ assert.match(result.hint,/separate control/);
  assert.equal(result.execution,'not_started');assert.equal(await page.evaluate(()=>Boolean(window.saved)),false);
 });
 

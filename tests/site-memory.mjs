@@ -104,3 +104,49 @@ test('facts of a sibling host of the same site are shown',async()=>{
   assert.equal((await memoryFor(c,'host:www.danawa.com','www.danawa.com')).notes.length,1);
   assert.equal(await memoryFor(c,'host:www.other.com','www.other.com'),undefined);
 });
+
+test('memory off writes no journal and a reused tab cannot accept a different site by mistake', async t => {
+  const c = await config();
+  t.after(() => { delete process.env.WEBAGENT_SITE_MEMORY; });
+  const step = host => ({ kind: 'open', host, key: 'host:' + host, path: 'https://' + host + '/search', queryParam: 'q' });
+  process.env.WEBAGENT_SITE_MEMORY = 'off';
+  await recordMemoryStep(c, 'quiet', step('one.test'));
+  await assert.rejects(fs.stat(path.join(c.runtimeDir, 'observations')), {code:'ENOENT'});
+  process.env.WEBAGENT_SITE_MEMORY = 'suggest';
+  for (const host of ['one.test', 'two.test']) await recordMemoryStep(c, 'tab', step(host));
+  const draft = await draftMemory(c, 'tab');
+  assert.notEqual(draft[0].id, draft[1].id);
+  await acceptDraft(c, 'tab', [draft[1].id]);
+  assert.equal(await memoryFor(c, 'host:one.test', 'one.test'), undefined);
+  assert.equal((await memoryFor(c, 'host:two.test', 'two.test')).notes.length, 1);
+});
+
+test('filter sensitive data before writing, including repeated search, verification, frame and challenge data', async () => {
+  const c = await config(), key = 'host:shop.test';
+  rememberTyped('private', 'privateName');
+  const change = describeUrlChange('private', '', P + '?q=privateName&query=anotherSecret&email=user%40example.test&city=Portland&token=bearer&sort=date');
+  const base = {key, host:'shop.test', path:P};
+  await recordMemoryStep(c, 'private', {...base, kind:'click', ...change, control:{name:'privateName', css:'#hiddenSecret'},
+    frame:'searchIframe', frameUrl:'https://shop.test/list?password=' + 'badPassword'});
+  await recordMemoryStep(c, 'private', {...base, kind:'verify', verified:[{name:'email', expected:'user@example.test'}]});
+  await recordMemoryStep(c, 'private', {...base, kind:'blocked', path:P+'/privateName', blocked:{kind:'challenge', evidence:'badPassword'}});
+  const raw = await fs.readFile(path.join(c.runtimeDir,'observations','memory-private.json'), 'utf8');
+  assert.doesNotMatch(raw, /privateName|anotherSecret|example.test|Portland|bearer|hiddenSecret|badPassword/);
+  assert.match((await draftMemory(c,'private')).find(f => f.id === 'search').text, /q=\{query\}&sort=date/);
+});
+
+test('automatic facts respect manual notes, age limits and tenant separation', async () => {
+  const c = await config(), key = 'host:one.github.io';
+  const fact = {key, id:'search', capability:'search', text:'manual', evidence:'test'};
+  await saveFacts(c, [fact], 'agent');
+  assert.equal((await saveFacts(c, [{...fact, text:'guess'}], 'auto')).saved, 0);
+  assert.equal(await memoryFor(c,'host:two.github.io','two.github.io'), undefined);
+  await saveFacts(c, [{...fact, capability:'blocked'}, {...fact, capability:'frame'}], 'auto');
+  const file = path.join(c.runtimeDir, 'learning', 'notes.json');
+  const notes = JSON.parse(await fs.readFile(file, 'utf8'));
+  for (const n of notes) n.updatedAt -= (n.capability === 'blocked' ? 2 : 31) * 86400000;
+  await fs.writeFile(file, JSON.stringify(notes));
+  const shown = await memoryFor(c, key, 'one.github.io');
+  assert.equal(shown.notes.length, 1);
+  assert.match(shown.notes[0], /manual/);
+});

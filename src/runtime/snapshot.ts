@@ -612,20 +612,22 @@ export async function captureSnapshot(
     const result = await page.evaluateHandle(({ script, options }) => eval(`(${script})`)(options), { script: SNAPSHOT_SCRIPT, options: { ...opts, refs: state.state } });
     try {
       const data: any = await result.evaluate((data: any) => ({ ...data, elements: data.elements.map(({ _node, ...metadata }: any) => metadata) }));
-      const array = await result.getProperty("elements");
-      const items = await array.getProperties();
-      for (const [index, item] of items) {
-        if (!/^\d+$/.test(index)) { await item.dispose(); continue; }
-        const raw = data.elements[Number(index)];
-        const node = await item.getProperty("_node");
-        const element = node.asElement();
-        if (element && raw?.ref) {
-          const { _node, _guard, _fullName, ...metadata } = raw;
-          options.references.retain(raw.ref, element as any, _guard, { ...metadata, name: _fullName || metadata.name }, state.generation);
-        } else await node.dispose();
-        await item.dispose();
+      // Read all DOM handles in one protocol round trip, retaining the exact nodes observed
+      // in the original scan even if the page reordered the rows in the meantime.
+      const nodes = await result.evaluateHandle((data: any) => data.elements.map((e: any) => e._node));
+      try {
+        const handles = await nodes.getProperties();
+        for (const [index, node] of handles) {
+          const raw = data.elements[Number(index)];
+          const element = node.asElement();
+          if (element && raw?.ref) {
+            const { _guard, _fullName, ...metadata } = raw;
+            options.references.retain(raw.ref, element, _guard, { ...metadata, name: _fullName || metadata.name }, state.generation);
+          } else void node.dispose().catch(() => {});
+        }
+      } finally {
+        await nodes.dispose().catch(() => {});
       }
-      await array.dispose();
       return data;
     } finally { await result.dispose(); }
   };

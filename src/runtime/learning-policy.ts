@@ -1,3 +1,4 @@
+import { checkKnowledge } from "./knowledge-safety";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -35,7 +36,7 @@ interface Visit { sessionId: string; host: string; key: string; at: number }
 interface TaskBudget { at: number; asset?: string; repair?: boolean; notes: number; noteChars: number }
 interface PolicyStore { visits: Visit[]; tasks: Record<string, TaskBudget>; overviews: Record<string, number> }
 const empty = (): PolicyStore => ({ visits: [], tasks: {}, overviews: {} });
-const storePath = (c: AppConfig) => path.join(c.runtimeDir, "learning", "policy.json");
+const storePath = (c: AppConfig) => path.join(c.sharedKnowledgeDir ?? c.runtimeDir, "learning", "policy.json");
 async function update<T>(c: AppConfig, fn: (s: PolicyStore) => T, now = Date.now()): Promise<T> {
   return serial(storePath(c), async () => {
     const s = await readJson(storePath(c), empty());
@@ -91,11 +92,50 @@ export async function markOverviewUpdated(c: AppConfig, key: string) {
   await update(c, s => { s.overviews[key] = Date.now(); });
 }
 
-const NoteSchema = z.object({ capability: z.string().trim().min(1).max(100), conditions: z.string().trim().max(200), text: z.string().trim().min(1).max(600) });
-export interface SiteNote { capability: string; conditions: string; text: string; key: string; updatedAt: number }
-const notesPath = (c: AppConfig) => path.join(c.runtimeDir, "learning", "notes.json");
+export type NoteScope = "shared" | "profile";
+const NoteSchema = z.object({
+  capability: z.string().trim().min(1).max(100), conditions: z.string().trim().max(200),
+  text: z.string().trim().min(1).max(600), scope: z.enum(["shared", "profile"]).optional(),
+});
+export interface SiteNote {
+  scope?: NoteScope; source?: string; capability: string; conditions: string; text: string; key: string; updatedAt: number;
+}
+export function noteIsCurrent(note: SiteNote, now = Date.now()) {
+  return note.source !== "auto" || now - note.updatedAt <= (note.capability === "blocked" ? DAY : 30 * DAY);
+}
+
+export function notesPath(c: AppConfig, scope: NoteScope = "shared") {
+  const root = scope === "profile" ? c.runtimeDir : c.sharedKnowledgeDir ?? c.runtimeDir;
+  return path.join(root, "learning", "notes.json");
+}
+
+export function splitNotes<T extends { capability:string; scope?: NoteScope }>(c: AppConfig, notes: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const note of notes) {
+    if (note.scope !== undefined && !["shared", "profile"].includes(note.scope)) throw new Error("Invalid note scope");
+    const file = notesPath(c, note.capability === "blocked" ? "profile" : note.scope);
+    if (!groups.has(file)) groups.set(file, []);
+    groups.get(file)!.push(note);
+  }
+  return groups;
+}
+
+/** A profile-specific exception hides the general rule only for the same site, capability and conditions. */
+export async function visibleNotes(c: AppConfig) {
+  const shared = await readJson<SiteNote[]>(notesPath(c), []);
+  if (!c.sharedKnowledgeDir) return shared.filter(n => noteIsCurrent(n));
+  const local = (await readJson<SiteNote[]>(notesPath(c, "profile"), [])).filter(n => noteIsCurrent(n));
+  const id = (note: SiteNote) => JSON.stringify([note.key, note.capability, note.conditions]);
+  const overrides = new Set(local.map(id));
+  return [
+    ...local.map(n => ({ ...n, scope: "profile" as const })),
+    ...shared.filter(n => noteIsCurrent(n) && !overrides.has(id(n))).map(n => ({ ...n, scope: "shared" as const })),
+  ];
+}
+
 export async function saveNotes(c: AppConfig, sessionId: string, key: string, input: unknown) {
   const notes = z.array(NoteSchema).max(3).parse(input);
+  checkKnowledge(c, notes);
   const chars = notes.reduce((n, v) => n + v.text.length + v.conditions.length + v.capability.length, 0);
   if (chars > 600) throw new Error("Notes exceed 600 characters per task");
   await update(c, s => {
@@ -103,27 +143,33 @@ export async function saveNotes(c: AppConfig, sessionId: string, key: string, in
     if (task.notes + notes.length > 3 || task.noteChars + chars > 600) throw new Error("Task note budget exhausted");
     task.notes += notes.length; task.noteChars += chars;
   });
-  return serial(notesPath(c), async () => {
-    const saved = await readJson<SiteNote[]>(notesPath(c), []);
-    for (const note of notes) {
-      const i = saved.findIndex(v => v.key === key && v.capability === note.capability && v.conditions === note.conditions);
-      const value = { ...note, key, updatedAt: Date.now() };
-      if (i < 0) saved.push(value); else saved[i] = value;
-    }
-    await writeJson(notesPath(c), saved);
-    return { saved: notes.length };
-  });
+  for (const [file, group] of splitNotes(c, notes)) {
+    await serial(file, async () => {
+      const saved = await readJson<SiteNote[]>(file, []);
+      for (const note of group) {
+        const i = saved.findIndex(v => v.key === key && v.capability === note.capability && v.conditions === note.conditions);
+        const value = { ...note, key, updatedAt: Date.now() };
+        if (i < 0) saved.push(value); else saved[i] = value;
+      }
+      await writeJson(file, saved);
+    });
+  }
+  return { saved: notes.length };
 }
+
 export async function readNotes(c: AppConfig, key: string, capability?: string) {
-  return (await readJson<SiteNote[]>(notesPath(c), [])).filter(v => v.key === key && (!capability || v.capability === capability));
+  return (await visibleNotes(c)).filter(v => v.key === key && (!capability || v.capability === capability));
 }
+
 export async function migrateNotes(c: AppConfig, host: string, siteId: string) {
-  await serial(notesPath(c), async () => {
-    const saved = await readJson<SiteNote[]>(notesPath(c), []);
-    let changed = false;
-    for (const note of saved) if (note.key === `host:${host}`) { note.key = `site:${siteId}`; changed = true; }
-    if (changed) await writeJson(notesPath(c), saved);
-  });
+  for (const file of new Set([notesPath(c), notesPath(c, "profile")])) {
+    await serial(file, async () => {
+      const saved = await readJson<SiteNote[]>(file, []);
+      let changed = false;
+      for (const note of saved) if (note.key === `host:${host}`) { note.key = `site:${siteId}`; changed = true; }
+      if (changed) await writeJson(file, saved);
+    });
+  }
 }
 const DecisionSchema = z.object({
   taskStatus: z.enum(["succeeded", "failed", "partial", "unknown"]),
@@ -151,7 +197,7 @@ export async function pruneObservations(c: AppConfig, now = Date.now()) {
     const files = await fs.readdir(dir).catch(() => [] as string[]);
     const entries = [];
     for (const name of files) {
-      if (!/^(learning|decision)-[\w-]+\.json$/.test(name)) continue;
+      if (!/^(learning|decision|memory)-[\w-]+\.json$/.test(name)) continue;
       const file = path.join(dir, name); const stat = await fs.stat(file).catch(() => null);
       if (stat?.isFile()) entries.push({ file, ...stat });
     }

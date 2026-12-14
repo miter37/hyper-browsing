@@ -17,8 +17,8 @@ export const DEEP_WALK_JS = `
     walkDiagnostics.skippedNodes++;
     if (walkDiagnostics.errors.length < 6 && !walkDiagnostics.errors.includes(code)) walkDiagnostics.errors.push(code);
   }
-  function deepWalk(cb, max) {
-    const stack = document.documentElement ? [document.documentElement] : [];
+  function deepWalk(cb, max, root = document.documentElement) {
+    const stack = root ? [root] : [];
     if (!stack.length) walkIssue('missing_document');
     let seen = 0;
     while (stack.length && seen < (max || 60000)) {
@@ -239,6 +239,8 @@ const BLOCK_SCRIPT = `(() => {
   const title = (document.title || "").toLowerCase();
   const text = ((document.body && document.body.innerText) || "").slice(0, 3000).toLowerCase();
   const has = (sel) => Boolean(document.querySelector(sel));
+  if (text.length < 1200 && /로봇이 아닌지 인증|로봇인가요,? 아닌가요|verify (?:that )?you are (?:a )?human|confirm you are not a robot/.test(title + " " + text))
+    return { kind: "captcha", evidence: "human verification required" };
   const dialogs = [...document.querySelectorAll('[role=dialog], [role=alertdialog], dialog[open]')].filter(el => {
     const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
   });

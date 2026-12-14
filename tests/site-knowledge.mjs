@@ -38,7 +38,7 @@ const SHOP = (url) => {
     const q = u.searchParams.get('q') || '';
     return `<meta charset="utf-8"><h1>Results for ${q}</h1><ul>${['A', 'B', 'C'].map((x) => `<li class="item"><a href="/item/${x}">${q} ${x}</a> <span class="price">$${x.charCodeAt(0)}</span></li>`).join('')}</ul><button id="buy" onclick="window.bought=1">Buy now</button>`;
   }
-  return '<meta charset="utf-8"><h1>Shop</h1><input aria-label="Search"><button onclick="window.clicks=(window.clicks||0)+1">Tap</button>';
+  return '<meta charset="utf-8"><h1>Shop</h1><input aria-label="Search" oninput="document.querySelector(\'h1\').textContent=\'Results for \'+this.value"><button aria-pressed="false" onclick="this.ariaPressed=String(this.ariaPressed!==\'true\')">Tap</button>';
 };
 
 async function daemonFixture(t) {
@@ -63,7 +63,7 @@ async function daemonFixture(t) {
     if (r.rpcOk === false || r.result === undefined) throw new Error(r.error || JSON.stringify(r).slice(0, 600));
     return r.result;
   };
-  return { c, page, call, sessionId };
+  return { c: daemon.knowledge, page, call, sessionId };
 }
 
 const SEARCH = {
@@ -118,12 +118,21 @@ test('site_knowledge_save creates a site, keeps actions that work, and the next 
 test('a failing new version does not replace one that works', async (t) => {
   const { c, call } = await daemonFixture(t);
   await call('site.knowledge', { actions: { search: SEARCH } });
-  const broken = await call('site.knowledge', { actions: { search: { ...SEARCH, steps: [SEARCH.steps[0], { op: 'script', source: "return document.querySelector('.gone').innerText" }] } } });
+  const broken = await call('site.knowledge', { actions: { search: { ...SEARCH, steps: [{ op: 'goto', url: 'https://shop.test/gone?q={query}' }, { op: 'script', source: "return document.querySelector('.gone').innerText" }] } } });
   assert.deepEqual(broken.notKept, ['search']); assert.ok(broken.trials.search.error);
   const doc = YAML.parse(await fs.readFile(path.join(c.sitesDir, 'shop_test', 'site.yaml'), 'utf8'));
   assert.match(doc.actions.search.implementation.steps[1].source, /\.item/);
+  assert.deepEqual(doc.urlTemplates, { search: SEARCH.steps[0].url });
+  const changed = await call('site.knowledge', { urlTemplates: { search: 'https://shop.test/gone' },
+    elements: { obsolete: { css: '#gone' } }, actions: { search: { ...SEARCH, steps: [{op:'goto', urlTemplate:'search'}, SEARCH.steps[1]] } } });
+  assert.deepEqual(changed.notKept, ['search']);
+  assert.deepEqual(YAML.parse(await fs.readFile(path.join(c.sitesDir, 'shop_test', 'site.yaml'), 'utf8')), doc);
+  assert.equal((await call('action.run', {actionId:'search', input:{query:'pen'}})).returned[0].title, 'pen A');
   // Off-site addresses are refused outright.
   await assert.rejects(call('site.knowledge', { actions: { away: { description: 'x', steps: [{ op: 'goto', url: 'https://evil.test/' }] } } }), /not on this site/);
+  await assert.rejects(call('site.knowledge', {urlTemplates: {bad:'//evil.test/path'}}), /not on this site/);
+  await assert.rejects(call('site.knowledge', {urlTemplates: {bad:'/search?q=private'}}), /placeholders/);
+  await assert.rejects(call('site.knowledge', {urlTemplates: {bad:'/search?access_token=secret'}}), /credentials/);
   const removed = await call('site.knowledge', { remove: ['search'] });
   assert.deepEqual(removed.removed, ['search']);
 });
@@ -140,4 +149,131 @@ test('closing a session that worked by hand on an unknown site suggests saving i
   const again = await call('session.open', { url: 'https://shop.test/' });
   for (let i = 0; i < 4; i++) await call('page.click', { sessionId: again.id, locator: { role: 'button', name: 'Tap' } });
   assert.equal((await call('session.close', { sessionId: again.id })).siteKnowledge, undefined);
+});
+
+test('changed UI suspends only the failing revision, skips replay and restores a tested replacement', async t => {
+  const { call, page, sessionId } = await daemonFixture(t);
+  const heading = { description:'Read the heading', steps:[{op:'script', source:"return document.querySelector('h1').innerText"}] };
+  assert.equal((await call('site.knowledge', {actions:{heading, search:SEARCH}})).ok, true);
+  await page.locator('h1').evaluate(el => el.remove());
+  const failed = await call('action.run', {actionId:'heading'});
+  assert.equal(failed.recovery.suspended, true);
+  assert.equal(failed.fallback.mode, 'observe');
+  assert.equal(failed.fallback.sessionId, sessionId);
+  const opened = await call('session.open', {url:'https://shop.test/'});
+  assert.deepEqual(opened.siteMemory.unavailableActions, ['heading']);
+  assert.equal(opened.siteMemory.actions.some(a => a.startsWith('heading:')), false);
+  const repeat = await call('action.run', {sessionId:opened.id, actionId:'heading'});
+  assert.equal(repeat.execution, 'not_started');
+  assert.equal(repeat.reason, 'suspended_revision');
+  const replacement = {...heading, steps:[{op:'script', source:"return document.querySelector('button').innerText"}]};
+  assert.equal((await call('site.knowledge', {sessionId:opened.id, actions:{heading:replacement}})).ok, true);
+  assert.equal((await call('action.run', {sessionId:opened.id, actionId:'heading'})).returned, 'Tap');
+});
+
+test('suggestion survives closing its tab only for the owner and offered ids', async t => {
+  const { call } = await daemonFixture(t);
+  const old = process.env.WEBAGENT_SITE_MEMORY;
+  process.env.WEBAGENT_SITE_MEMORY = 'suggest';
+  t.after(() => { if (old === undefined) delete process.env.WEBAGENT_SITE_MEMORY; else process.env.WEBAGENT_SITE_MEMORY = old; });
+  const owner = 'draft-owner';
+  const opened = await call('session.open', {url:'https://shop.test/search?q=demo', owner, sessionId:undefined});
+  const params = {sessionId:opened.id, owner};
+  const closed = await call('session.close', params);
+  assert.equal(closed.siteMemory.draft[0].id, 'search');
+  const request = {...params, accept:['search']};
+  await assert.rejects(call('memory.save', {...request, owner:'other-owner'}), /unavailable draft/);
+  await assert.rejects(call('memory.save', {...request, accept:['invented']}), /unavailable draft/);
+  assert.deepEqual((await call('memory.save', request)).accepted.accepted, ['search']);
+  await assert.rejects(call('memory.save', request), /unavailable draft/);
+  const next = await call('session.open', {owner, sessionId:undefined, url:'https://shop.test/'});
+  assert.equal(next.siteMemory.actionEligible, true);
+  assert.match(next.siteMemory.notes[0], /q=\{query\}/);
+});
+
+test('readers see only published knowledge while two agents save the same site', async t => {
+  const { saveSiteKnowledge } = await import('../src/runtime/site-knowledge.ts');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-staging-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const c = {...getConfig(), root, sitesDir:path.join(root,'sites'), generatedDir:path.join(root,'generated'), runtimeDir:path.join(root,'runtime')};
+  await fs.mkdir(c.sitesDir);
+  const host = 'staging.test';
+  const action = route => ({description:'Open a page', steps:[{op:'goto', url:'https://staging.test/' + route}]});
+  const original = await saveSiteKnowledge(c, {host, actions:{open:action('original')}});
+  const file = path.join(original.dir, 'site.yaml');
+  const previous = await fs.readFile(file, 'utf8');
+  let release, signal;
+  const resume = new Promise(resolve => {release = resolve;});
+  const started = new Promise(resolve => {signal = resolve;});
+  const first = saveSiteKnowledge(c, {host, siteId:original.site, actions:{open:action('unpublished')}}, async () => {
+    signal();
+    await resume;
+    return ['open'];
+  });
+  await started;
+  const second = saveSiteKnowledge(c, {host, siteId:original.site, actions:{other:action('other')}}, async () => []);
+  try {
+    const reads = await Promise.all(Array.from({length:20}, () => fs.readFile(file, 'utf8')));
+    for (const read of reads) assert.equal(read, previous);
+  } finally { release(); }
+  const [failure, success] = await Promise.all([first, second]);
+  assert.deepEqual(failure.notKept, ['open']);
+  assert.deepEqual(success.actions, ['other']);
+  const doc = YAML.parse(await fs.readFile(file, 'utf8'));
+  assert.deepEqual(doc.urlTemplates, {open:'https://staging.test/original', other:'https://staging.test/other'});
+  const rejected = await saveSiteKnowledge(c, {host:'missing.test', actions:{open:{description:'Empty', steps:[{op:'script',source:'return []'}]}}}, async () => ['open']);
+  assert.equal(rejected.created, false);
+  await assert.rejects(fs.stat(rejected.dir), {code:'ENOENT'});
+});
+
+test('an empty search needs observation but is not proof of a broken script', async t => {
+  const { call, page } = await daemonFixture(t);
+  const read = {description:'List matches', steps:[SEARCH.steps[1]]};
+  await page.goto('https://shop.test/search?q=demo');
+  assert.equal((await call('site.knowledge', {actions:{read}})).ok, true);
+  await page.goto('https://shop.test/');
+  const empty = await call('action.run', {actionId:'read'});
+  assert.equal(empty.failureClass,'empty_result');
+  assert.equal(empty.recovery.suspended,false);
+  assert.equal(empty.fallback.mode,'observe');
+  await page.goto('https://shop.test/search?q=again');
+  assert.equal((await call('action.run', {actionId:'read'})).ok,true);
+});
+
+test('real commands block an unchanged click loop, with counters visible on the next visit',async t=>{
+  const {call,page,sessionId}=await daemonFixture(t);
+  await page.setContent('<button onclick="window.count=(window.count||0)+1">Inspect</button>');
+  const params={sessionId,locator:{role:'button',name:'Inspect'}};
+  assert.equal((await call('page.click',params)).ok,true);
+  assert.equal((await call('page.click',params)).ok,true);
+  const stopped=await call('page.click',params);
+  assert.equal(stopped.reason,'repeat_without_progress');
+  assert.equal(await page.evaluate(()=>window.count),2);
+  const next=await call('session.open',{sessionId:undefined,url:'https://shop.test/'});
+  await call('session.close',{sessionId});
+  const report=await call('learning.report',{sessionId:next.id});
+  assert.equal(report.completedSessions,1);
+  assert.equal(report.prevented,1);
+  assert.equal(report.calls,2);
+});
+
+test('three independent manual searches surface a parameterized draft on the next visit', async t => {
+  const { call } = await daemonFixture(t);
+  const visit = () => call('session.open',{sessionId:undefined,url:'https://shop.test/'});
+  const field = {role:'textbox',name:'Search'};
+  for (let i=0;i<3;i++) {
+    const {id:sessionId}=await visit();
+    const term = 'private-search-' + i;
+    const filled=await call('page.fill',{sessionId,locator:field,value:term});
+    assert.equal(filled.ok,true);
+    const read=await call('page.extract',{sessionId,locator:{css:'h1'},read:'text',learn:false});
+    assert.equal(read.value,'Results for ' + term);
+    const closed=await call('session.close',{sessionId});
+    if (i<2) assert.equal(closed.practice,undefined);
+    else assert.equal(closed.practice.suggestions[0].sessions,3);
+  }
+  const next=await visit();
+  assert.equal(next.siteMemory.suggestions[0].steps[0].value,'{query}');
+  assert.equal(next.siteMemory.suggestions[0].executable,false);
+  assert.doesNotMatch(JSON.stringify(next.siteMemory),/private-search/);
 });

@@ -95,3 +95,15 @@ test('adding an unrelated declarative capability preserves existing revision evi
   loaded.definition.actions.other={risk:'read',lifecycle:'encoded',implementation:{kind:'declarative',steps:[]},returns:{extractor:'other'},verify:[]};
   assert.equal(await assets.actionRevision(loaded,'read'),before);
 });
+
+test('first local success does not downgrade a verified definition', async t => {
+  const {c, loaded} = await fixture(t);
+  loaded.definition.actions.read.lifecycle = 'verified';
+  await fs.writeFile(loaded.yamlPath, YAML.stringify(loaded.definition));
+  const revision = await assets.actionRevision(loaded, 'read');
+  await appendMetric(c, { timestamp:new Date().toISOString(), sessionId:'one', site:'example', action:'read',
+    variant:'_unknown', ok:true, verified:'APPLIED', durationMs:1, revision, semanticVerified:true });
+  const result = await promoteAfterSuccess(c, loaded, 'read', '_unknown', 'encoded', false, revision);
+  assert.equal(result.changed, false);
+  assert.equal(YAML.parse(await fs.readFile(loaded.yamlPath,'utf8')).actions.read.lifecycle, 'verified');
+});

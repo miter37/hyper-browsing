@@ -20,11 +20,14 @@ export interface MetricEvent {
 }
 
 function metricsPath(config: AppConfig): string {
-  return path.join(config.runtimeDir, "metrics", "events.jsonl");
+  return path.join(config.sharedKnowledgeDir ?? config.runtimeDir, "metrics", "events.jsonl");
 }
 
 export async function appendMetric(config: AppConfig, event: MetricEvent): Promise<void> {
-  await fs.appendFile(metricsPath(config), JSON.stringify(event) + "\n", { encoding: "utf8", mode: 0o600 });
+  await fs.mkdir(path.dirname(metricsPath(config)), { recursive: true });
+  // Browser error strings can include typed data, account URLs and page content.
+  const safe = config.sharedKnowledgeDir ? { ...event, error: undefined } : event;
+  await fs.appendFile(metricsPath(config), JSON.stringify(safe) + "\n", { encoding: "utf8", mode: 0o600 });
 }
 
 export async function readMetrics(config: AppConfig): Promise<MetricEvent[]> {

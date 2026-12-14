@@ -122,6 +122,11 @@ test('a failed action falls back, is repaired in place, and validates only the n
   assert.notEqual(repaired.revision,failed.revision);
   assert.equal(repaired.validation.promotion.to,'candidate');
   loaded=await loadSite(c,'example');
+  await recordLearningEvent(c,page,'bad-replacement','extract',{locator:{css:'#result'},read:'text'});
+  const rejected=await saveObservedAction(c,page,'bad-replacement',{id:'read_count',capability:'read-count',scope:'Bad replacement',requested:true,
+    action:{...doc.actions.read_count,verify:[{type:'extractor_equals',extractor:'count',value:'42'}]},validationInput:{}});
+  assert.equal(rejected.saved,false);
+  assert.deepEqual((await loadSite(c,'example')).definition.actions.read_count,loaded.definition.actions.read_count);
   const next=await runKnownAction(c,page,loaded,{sessionId:'independent',actionId:'read_count',input:{expected:'0'}});
   assert.equal(next.promotion.to,'verified');
 });

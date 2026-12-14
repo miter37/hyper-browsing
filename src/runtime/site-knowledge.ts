@@ -1,3 +1,4 @@
+import { checkKnowledge } from "./knowledge-safety";
 import fs from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
@@ -5,8 +6,10 @@ import type { AppConfig } from "../config";
 import { SiteSchema, LocatorStrategySchema } from "../schema/site";
 import { initSite } from "../site-scaffold";
 import { buildRegistry } from "../registry/build";
-import { serial } from "./learning-policy";
-import { baseDomain } from "./site-memory";
+import { loadSite, type LoadedSite } from "../engine/site-loader";
+import { serial, writeTextAtomic } from "./learning-policy";
+import { hostMatches } from "../utils/glob";
+import { siteAlias } from "./site-memory";
 
 /**
  * Site knowledge an agent writes on purpose: a guide (SKILL.md sections) and saved actions (site.yaml), for a
@@ -82,11 +85,22 @@ export function mergeGuide(existing: string, incoming: string, title: string): s
   return `${base.head.join("\n").trim()}\n\n${body}\n`;
 }
 
-function sameDomain(url: string, hosts: string[]) {
-  try {
-    const h = new URL(url).hostname;
-    return hosts.some((x) => baseDomain(x.replace(/^\*\./, "")) === baseDomain(h));
-  } catch { return false; }
+function knownHost(host: string, hosts: string[]) {
+  return hosts.some(pattern => hostMatches(host, pattern) || siteAlias(host) === siteAlias(pattern));
+}
+
+function validateTemplate(template: string, hosts: string[]) {
+  const url = new URL(template, "https://" + hosts[0].replace(/^\*\./, ""));
+  if (!/^https?:$/.test(url.protocol) || !knownHost(url.hostname, hosts) || url.username || url.password) {
+    throw new Error("URL is not on this site or contains credentials");
+  }
+  for (const [name, value] of url.searchParams) {
+    if (/(token|secret|password|session|authorization|api[_-]?key|signature)/i.test(name)
+      || (/^(q|query|k|keyword|search|search_query|email|phone|address|user_?id)$/i.test(name)
+        && value && !/^\{\{?[\w.-]+\}\}?$/.test(value))) {
+      throw new Error("Use placeholders for search and personal values. Never save credentials in URL templates.");
+    }
+  }
 }
 
 /** Turns agent steps into schema steps, creating URL templates and elements for inline urls and locators. */
@@ -101,8 +115,10 @@ function normalizeAction(doc: any, id: string, action: AgentAction) {
       let name = raw.urlTemplate;
       if (raw.url) {
         if (!/^https?:\/\//i.test(raw.url)) throw new Error(`Action ${id}: goto url must be http(s)`);
-        if (!sameDomain(raw.url.replace(/\{[^}]+\}/g, "x"), doc.match.hosts)) throw new Error(`Action ${id}: ${raw.url} is not on this site (${doc.match.hosts.join(", ")})`);
+        validateTemplate(raw.url, doc.match.hosts);
         name = gotoN++ ? `${id}_${gotoN}` : id;
+        const base = name;
+        for (let suffix = 2; Object.hasOwn(doc.urlTemplates, name) && doc.urlTemplates[name] !== raw.url; suffix++) name = base + "_" + suffix;
         doc.urlTemplates[name] = raw.url;
       }
       if (!name || !doc.urlTemplates[name]) throw new Error(`Action ${id}: goto needs url or a known urlTemplate`);
@@ -113,7 +129,10 @@ function normalizeAction(doc: any, id: string, action: AgentAction) {
         const strategy = LocatorStrategySchema.parse(raw.locator);
         const existing = Object.entries(doc.elements).find(([, e]: any) => e.strategies?.some((s: any) => JSON.stringify(s) === JSON.stringify(strategy)));
         element = existing ? existing[0] : `${id}_${++elN}`;
-        if (!existing) doc.elements[element] = { strategies: [strategy] };
+        if (!existing) {
+          while (Object.hasOwn(doc.elements, element)) element = id + "_" + (++elN);
+          doc.elements[element] = { strategies: [strategy] };
+        }
       }
       if (raw.op !== "press" && (!element || !doc.elements[element])) throw new Error(`Action ${id}: ${raw.op} needs locator or a known element`);
       const step: any = { op: raw.op };
@@ -136,83 +155,109 @@ function normalizeAction(doc: any, id: string, action: AgentAction) {
   // Without an explicit check: a script is checked by the data it returns; a page load by its address.
   const verify = Array.isArray(action.verify) && action.verify.length ? action.verify
     : !hasScript && firstGoto ? [{ type: "url_matches", pattern: urlPatternFor(doc.urlTemplates[firstGoto.urlTemplate]) }] : [];
+  const previousScope = doc.actions[id]?.knowledge?.scope;
   return {
     description: action.description.trim().slice(0, 300),
     risk: action.risk || "read",
     lifecycle: "candidate",
-    knowledge: { capability: id, scope: `Saved by an agent on ${new Date().toISOString().slice(0, 10)}.` },
+    knowledge: { capability: id, scope: previousScope?.startsWith("Saved by an agent on ") ? previousScope : "Agent-authored site procedure." },
     implementation: { kind: "declarative", steps },
     verify,
   };
 }
 
-/**
- * Writes guide and actions for a site; creates the site when it has no definition yet. Returns what changed and
- * the previous site.yaml text, so a caller can roll an action back if its trial run fails.
- */
-export async function saveSiteKnowledge(c: AppConfig, input: KnowledgeInput) {
+/** A trial sees an in-memory candidate. No reader can observe a partially tested definition. */
+type Trial = (site: LoadedSite, ids: string[]) => Promise<string[]>;
+
+function prepare(previous: string, input: KnowledgeInput, ids: string[], created: boolean) {
+  const doc = YAML.parse(previous);
+  for (const k of ["elements", "urlTemplates", "actions"]) doc[k] ??= {};
+  const before = { urls: new Set(Object.keys(doc.urlTemplates)), elements: new Set(Object.keys(doc.elements)) };
   const host = input.host.toLowerCase();
-  let id = input.siteId;
-  let created = false;
-  if (!id) {
-    id = siteIdForHost(host);
-    const exists = await fs.stat(path.join(c.sitesDir, id, "site.yaml")).then(() => true, () => false);
-    if (!exists) { await initSite(c, id, host, input.name || host, true); created = true; }
+  if (!knownHost(host, doc.match.hosts)) throw new Error("Current page is not on this site");
+  if (!doc.match.hosts.some((h: string) => hostMatches(host, h))) doc.match.hosts.push(host);
+  for (const [name, template] of Object.entries(input.urlTemplates || {})) {
+    if (!/^https?:\/\//i.test(template) && !template.startsWith("/")) throw new Error(`URL template ${name} must be an http(s) URL or a path`);
+    validateTemplate(template, doc.match.hosts);
+    doc.urlTemplates[name] = template;
   }
-  const dir = path.join(c.sitesDir, id);
-  const yamlPath = path.join(dir, "site.yaml");
-  const changed: any = { actions: [] as string[], urlTemplates: [] as string[], elements: [] as string[], removed: [] as string[] };
-  let previous = "";
-  await serial(yamlPath, async () => {
-    previous = await fs.readFile(yamlPath, "utf8");
-    const doc: any = YAML.parse(previous);
-    for (const k of ["elements", "urlTemplates", "actions", "extractors", "preconditions", "fingerprints", "states"]) doc[k] = doc[k] || {};
-    const before = { t: new Set(Object.keys(doc.urlTemplates)), e: new Set(Object.keys(doc.elements)) };
-    if (!doc.match.hosts.some((h: string) => h.toLowerCase() === host) && baseDomain(host) === baseDomain(doc.match.hosts[0])) doc.match.hosts.push(host);
-    for (const [name, template] of Object.entries(input.urlTemplates || {})) {
-      if (!/^https?:\/\//i.test(template) && !template.startsWith("/")) throw new Error(`URL template ${name} must be an http(s) URL or a path`);
-      doc.urlTemplates[name] = template;
-    }
-    for (const [name, el] of Object.entries(input.elements || {})) {
-      const strategies = (el as any)?.strategies || [el];
-      doc.elements[name] = { strategies: strategies.map((s: unknown) => LocatorStrategySchema.parse(s)) };
-    }
-    for (const [actionId, action] of Object.entries(input.actions || {})) {
-      doc.actions[actionId] = normalizeAction(doc, actionId, action);
-      changed.actions.push(actionId);
-    }
-    for (const actionId of input.remove || []) if (doc.actions[actionId]) { delete doc.actions[actionId]; changed.removed.push(actionId); }
-    changed.urlTemplates = Object.keys(doc.urlTemplates).filter((k) => !before.t.has(k) || input.urlTemplates?.[k]);
-    changed.elements = Object.keys(doc.elements).filter((k) => !before.e.has(k) || input.elements?.[k]);
-    if (input.name && created) doc.site.name = input.name;
-    doc.site.version = (Number(doc.site.version) || 1) + (created ? 0 : 1);
-    SiteSchema.parse(doc);
-    await fs.writeFile(yamlPath, YAML.stringify(doc, { lineWidth: 0 }), "utf8");
-  });
-  let guideSections: string[] | undefined;
-  if (input.guide?.trim()) {
-    if (input.guide.length > 20000) throw new Error("guide is limited to 20000 characters");
-    const file = path.join(dir, "SKILL.md");
-    const existing = await fs.readFile(file, "utf8").catch(() => "");
-    const merged = mergeGuide(existing, input.guide, input.name || host);
-    await fs.writeFile(file, merged, "utf8");
-    guideSections = [...merged.matchAll(/^##\s+(.+?)\s*$/gm)].map((m) => m[1]);
+  for (const [name, el] of Object.entries(input.elements || {})) {
+    const strategies = (el as any)?.strategies || [el];
+    doc.elements[name] = { strategies: strategies.map((s: unknown) => LocatorStrategySchema.parse(s)) };
   }
-  await buildRegistry(c);
-  return { site: id, dir, created, ...changed, ...(guideSections ? { guideSections } : {}), previous };
+  for (const id of ids) doc.actions[id] = normalizeAction(doc, id, input.actions![id]);
+  const removed = (input.remove || []).filter(id => Object.hasOwn(doc.actions, id));
+  for (const id of removed) delete doc.actions[id];
+  doc.site.version = (Number(doc.site.version) || 1) + (created ? 0 : 1);
+  const changed = {
+    actions: ids, removed,
+    urlTemplates: Object.keys(doc.urlTemplates).filter(k => !before.urls.has(k) || input.urlTemplates?.[k]),
+    elements: Object.keys(doc.elements).filter(k => !before.elements.has(k) || input.elements?.[k]),
+  };
+  return { doc, definition: SiteSchema.parse(doc), changed };
 }
 
-/** Takes actions back out of a site (a failed trial): an earlier version comes back, a new one goes. */
-export async function dropActions(c: AppConfig, siteId: string, ids: string[], previousYaml = "") {
-  const yamlPath = path.join(c.sitesDir, siteId, "site.yaml");
-  const before: any = previousYaml ? YAML.parse(previousYaml) : {};
-  await serial(yamlPath, async () => {
-    const doc: any = YAML.parse(await fs.readFile(yamlPath, "utf8"));
-    for (const id of ids) {
-      if (before.actions?.[id]) doc.actions[id] = before.actions[id];
-      else delete doc.actions?.[id];
+export async function saveSiteKnowledge(c: AppConfig, input: KnowledgeInput, trial?: Trial) {
+  if ((input.guide?.length || 0) > 20000) throw new Error("guide is limited to 20000 characters");
+  const host = input.host.toLowerCase();
+  const id = input.siteId || siteIdForHost(host);
+  if (path.basename(id) !== id || id === "." || id === "..") throw new Error("Invalid site ID");
+  const source = c.publicSitesDir ? await loadSite(c, id).catch(e => { if (e.code !== "ENOENT") throw e; return undefined; }) : undefined;
+  const dir = path.join(c.sitesDir, source ? path.basename(source.dir) : id);
+  const yamlPath = path.join(dir, "site.yaml");
+  const ids = Object.keys(input.actions || {});
+  const { actions, ...metadata } = input;
+  checkKnowledge(c, [metadata, Object.values(actions || {}).map(({ test: _trial, ...action }) => action)]);
+  if (ids.some(name => input.remove?.includes(name))) throw new Error("Cannot save and remove the same action");
+  const shared = Boolean(Object.keys(input.elements || {}).length || Object.keys(input.urlTemplates || {}).length);
+  return serial(yamlPath, async () => {
+    const previous = await fs.readFile(yamlPath, "utf8").catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      if (source) return fs.readFile(source.yamlPath, "utf8");
+      if (input.siteId) throw error;
+      return "";
+    });
+    const created = !previous;
+    const base = previous || YAML.stringify({ site: { id, name: input.name || host, version: 1 }, match: { hosts: [host] } });
+    let candidate = prepare(base, input, ids, created);
+    const failed = trial && ids.length ? await trial({ definition: candidate.definition, dir, yamlPath }, ids) : [];
+    // Named dependencies may be shared. Either publish that batch together or retain the entire last good version.
+    if (failed.length) {
+      const kept = ids.filter(name => !failed.includes(name));
+      if (shared || !kept.length || input.remove?.length) {
+        return { site: id, dir, created: false, actions: [], removed: [], urlTemplates: [], elements: [], notKept: ids };
+      }
+      candidate = prepare(base, input, kept, created);
     }
-    SiteSchema.parse(doc);
-    await fs.writeFile(yamlPath, YAML.stringify(doc, { lineWidth: 0 }), "utf8");
+    if (created) await initSite(c, id, host, input.name || host, true);
+    if (source && source.dir !== dir) {
+      const guide = await fs.readFile(path.join(source.dir, "SKILL.md"), "utf8").catch(e => {
+        if (e.code !== "ENOENT") throw e;
+        return undefined;
+      });
+      if (guide !== undefined) {
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, "SKILL.md"), guide, { flag: "wx", mode: 0o600 }).catch(e => {
+          if (e.code !== "EEXIST") throw e;
+        });
+      }
+    }
+    await writeTextAtomic(yamlPath, YAML.stringify(candidate.doc, { lineWidth: 0 }));
+    let guideSections: string[] | undefined;
+    if (input.guide?.trim()) {
+      const file = path.join(dir, "SKILL.md");
+      const incoming = input.guide;
+      guideSections = await serial(file, async () => {
+        const existing = await fs.readFile(file, "utf8").catch(e => {
+          if (e.code === "ENOENT") return "";
+          throw e;
+        });
+        const merged = mergeGuide(existing, incoming, input.name || host);
+        await writeTextAtomic(file, merged);
+        return [...merged.matchAll(/^##\s+(.+?)\s*$/gm)].map(m => m[1]);
+      });
+    }
+    await buildRegistry(c);
+    return { site: id, dir, created, ...candidate.changed, ...(guideSections ? { guideSections } : {}), notKept: failed };
   });
 }

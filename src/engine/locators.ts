@@ -29,6 +29,7 @@ export interface LocatorCandidate {
   value?: string;
   // Where the element sits: its own card/section heading, else its form, else its landmark (header, nav, dialog...).
   context?: string;
+  bounds?: { x: number; y: number; width: number; height: number };
 }
 
 export interface Suggestion { tag: string; role?: string; name?: string; use: string }
@@ -82,13 +83,22 @@ const describeCandidate = (el: Element) => {
     const legend = form.querySelector(":scope > legend");
     scope.push(String(form.getAttribute("aria-label") || (legend && legend.textContent) || form.getAttribute("name") || form.id || form.tagName.toLowerCase()).replace(/\s+/g, " ").trim().slice(0, 60));
   }
+  const panel = el.closest('[role=region],[role=listbox],[role=group],section');
+  const panelName = panel?.getAttribute('aria-label');
+  if (panelName) scope.push(panelName.slice(0, 60));
+  // Maps often render a second copy of the location list for clickable markers.
+  const inMap = el.closest('map, [role=application][aria-label*="map" i], .map, .mapBlock, .map-block, .map-container, .leaflet-container, .gm-style');
+  if (inMap) scope.push("map");
+  else if (el.closest("ul,ol,[role=list],[role=listbox]")) scope.push("list");
+  const rect = el.getBoundingClientRect();
+  const bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
   const landmark = el.closest("header, nav, main, footer, aside, dialog, [role=dialog], [role=banner], [role=navigation], [role=main], [role=contentinfo]");
   if (landmark) scope.push(String(landmark.getAttribute("aria-label") || landmark.getAttribute("role") || landmark.tagName.toLowerCase()).trim().slice(0, 60));
   return {
     tag, role, name: aria || inner || title || undefined, label: labelText || undefined, placeholder: placeholder || undefined,
     href: el.getAttribute("href") || undefined,
     value: (tag === "input" || tag === "textarea") && h.type !== "password" && h.value ? String(h.value).slice(0, 60) : undefined,
-    scope: scope.filter(Boolean),
+    bounds, scope: [...new Set(scope.filter(Boolean))],
   };
 };
 
@@ -210,7 +220,7 @@ export async function resolveUnique(
     const d = ds[i];
     return {
       nth: within ? k : i, tag: d.tag, role: d.role, name: d.name, label: d.label, placeholder: d.placeholder,
-      href: d.href, value: d.value, context: d.scope.join(" / ") || undefined,
+      href: d.href, value: d.value, bounds: d.bounds, context: d.scope.join(" / ") || undefined,
     };
   });
   return { ambiguous: true, count: within ? indices.length : count, candidates };

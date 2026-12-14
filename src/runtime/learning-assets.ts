@@ -1,3 +1,4 @@
+import { checkKnowledge } from "./knowledge-safety";
 import fs from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
@@ -7,7 +8,7 @@ import type { AppConfig } from "../config";
 import { ActionSchema, ElementSchema, ExtractorSchema, ConditionSchema, SiteSchema } from "../schema/site";
 import { ensureLearningSite, learningContext, type LearningJournal } from "./learning";
 import { claimAsset, readJson, recordLearningMetric, safeSession, serial, writeTextAtomic } from "./learning-policy";
-import { loadSite } from "../engine/site-loader";
+import { loadSite, writableSite } from "../engine/site-loader";
 import { actionRevision, assetStatus } from "../engine/asset-state";
 import { buildRegistry } from "../registry/build";
 import { runKnownAction } from "../engine/action-runner";
@@ -38,6 +39,8 @@ export async function observedJournal(c: AppConfig, sessionId: string): Promise<
 export async function saveObservedAction(c: AppConfig, page: Page, sessionId: string, input: unknown) {
   const started = Date.now();
   const spec = SaveActionSchema.parse(input);
+  const { validationInput: _trial, ...durable } = spec;
+  checkKnowledge(c, durable);
   const context = await learningContext(c, page, sessionId);
   if (!context) throw new Error("Cannot save non-HTTP page knowledge");
   const journal = await observedJournal(c, sessionId);
@@ -72,7 +75,9 @@ export async function saveObservedAction(c: AppConfig, page: Page, sessionId: st
   const recovery = oldRevision ? await assetStatus(c, context.siteId, spec.id, oldRevision) : null;
   await claimAsset(c, sessionId, context.key, "action", { requested: spec.requested, repair: recovery?.repairNeeded });
   const { siteId } = await ensureLearningSite(c, page, sessionId);
-  const loaded = await loadSite(c, siteId);
+  const loaded = await writableSite(c, await loadSite(c, siteId));
+  // A risk label is not proof that replay cannot write. Only pure declarative extraction is auto-replayed.
+  const extractionOnly = action.risk === "read" && action.implementation.kind === "declarative" && action.implementation.steps.length === 0 && Boolean(action.returns?.extractor) && !action.variants;
   const saved = await serial(loaded.yamlPath, async () => {
     const doc = YAML.parse(await fs.readFile(loaded.yamlPath, "utf8"));
     // Existing shared definitions are immutable here: repair with a new named definition instead.
@@ -88,17 +93,23 @@ export async function saveObservedAction(c: AppConfig, page: Page, sessionId: st
     const parsed = SiteSchema.parse(doc);
     assertReferences(parsed, spec.id);
     if (action.implementation.kind === "code") {
-      await (await import("../security/action-scan")).scanActionFile(path.join(loaded.dir, "actions.ts"));
+      await (await import("../security/action-scan")).scanActionFile(path.join(loaded.codeDir || loaded.dir, "actions.ts"));
+    }
+    if (spec.validationInput && extractionOnly) {
+      const trial = await runKnownAction(c, page, { ...loaded, definition: parsed }, {
+        sessionId, actionId: spec.id, input: spec.validationInput, validationOnly: true, trial: true,
+      });
+      if (!trial.ok) return { saved: false as const, siteId, actionId: spec.id, validation: trial,
+        nextStep: "Candidate failed validation. Keep the previous version and inspect the current page." };
     }
     const text = YAML.stringify(doc);
     await writeTextAtomic(loaded.yamlPath, text);
     await buildRegistry(c);
     const refreshed = await loadSite(c, siteId);
-    return { saved: true, merged: Boolean(oldAction), siteId, actionId: spec.id,
+    return { saved: true as const, merged: Boolean(oldAction), siteId, actionId: spec.id,
       revision: await actionRevision(refreshed, spec.id), repair: Boolean(recovery?.repairNeeded) };
   });
-  // A risk label is not proof that replay cannot write. Only pure declarative extraction is auto-replayed.
-  const extractionOnly = action.risk === "read" && action.implementation.kind === "declarative" && action.implementation.steps.length === 0 && Boolean(action.returns?.extractor) && !action.variants;
+  if (!saved.saved) return saved;
   const validation = spec.validationInput && extractionOnly
     ? await runKnownAction(c, page, await loadSite(c, siteId), { sessionId, actionId: spec.id, input: spec.validationInput, expectedRevision: saved.revision, validationOnly: true }) : undefined;
   await recordLearningMetric(c, { sessionId, kind: "action", siteId, actionId: spec.id, revision: saved.revision, merged: saved.merged, repair: saved.repair, durationMs: Date.now() - started, validated: validation?.ok });

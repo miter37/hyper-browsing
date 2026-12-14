@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import { actOn, fillOrSelect, DEFAULT_ACTION_TIMEOUT_MS, type ActParams, type ActionKind } from "./interact";
+import { actOn, CoveredLinkError, fillOrSelect, DEFAULT_ACTION_TIMEOUT_MS, type ActParams, type ActionKind } from "./interact";
 import { riskFromTarget, requiresConfirmation, type Risk } from "./risk";
 import { targetFor, type ActionTarget } from "../runtime/references";
 
@@ -7,9 +7,18 @@ async function clickCoveredLink(target: ActionTarget, timeout: number): Promise<
   await target.scrollIntoViewIfNeeded({timeout}).catch(()=>{});
   const point=await target.evaluate(el=>{
     if(!(el instanceof HTMLAnchorElement) || el.getAttribute('href')?.trim().startsWith('#') || !/^https?:$/.test(el.protocol) || el.hasAttribute('download'))return null;
-    const r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,href:el.href};
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const root = el.getRootNode();
+    const hit = (root instanceof ShadowRoot ? root : el.ownerDocument).elementFromPoint(x, y);
+    const control = hit?.closest('button,input,select,textarea,label,summary,[role=button],[role=checkbox],[role=radio],[role=switch]');
+    const link = control?.closest('a[href]');
+    // A nested action is not a navigation target, even on a card with the same destination.
+    const blocked = link instanceof HTMLAnchorElement && link.href === el.href && control !== link && !control?.contains(el);
+    return { x, y, href: el.href, blocked };
   }).catch(()=>null);
   if(!point)return false;
+  if (point.blocked) throw new CoveredLinkError();
   const handle=await target.evaluateHandle((el,point)=>{
     if(!(el instanceof HTMLAnchorElement) || el.href!==point.href)return null;
     const root=el.getRootNode();

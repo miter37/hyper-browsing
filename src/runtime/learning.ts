@@ -4,10 +4,12 @@ import YAML from "yaml";
 import type { Page } from "playwright";
 import type { AppConfig } from "../config";
 import { initSite } from "../site-scaffold";
-import { loadSite } from "../engine/site-loader";
+import { loadSite, writableSite } from "../engine/site-loader";
 import { identifySite } from "../engine/identify";
 import { runKnownAction } from "../engine/action-runner";
 import { SiteSchema, type LocatorStrategy } from "../schema/site";
+import { checkKnowledge } from "./knowledge-safety";
+import { memoryPath } from "./site-memory";
 import { claimAsset, finishLearning, migrateNotes, pruneObservations, readDecision, recordVisit, safeSession, serial, sessionPolicies, sitePolicy, writeJson, writeTextAtomic } from "./learning-policy";
 import { redactText } from "../utils/strings";
 import { actionRevision } from "../engine/asset-state";
@@ -36,13 +38,15 @@ function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64) || "item";
 }
 
-function safeUrl(raw: string): string {
+function safeUrl(raw: string, sessionId: string): string {
   try {
     const u = new URL(raw);
+    const base = memoryPath(raw, sessionId);
+    if (!base) return /^https?:$/.test(u.protocol) ? u.origin : "";
     for (const key of [...u.searchParams.keys()]) u.searchParams.set(key, "<redacted>");
     u.hash = "";
     return u.toString();
-  } catch { return raw.slice(0, 500); }
+  } catch { return ""; }
 }
 
 export function siteIdFromHost(host: string): string {
@@ -72,7 +76,7 @@ function journalPath(config: AppConfig, sessionId: string): string {
 }
 
 async function siteExists(config: AppConfig, siteId: string): Promise<boolean> {
-  return fs.stat(path.join(config.sitesDir, siteId, "site.yaml")).then(() => true).catch(() => false);
+  return loadSite(config, siteId).then(() => true, e => { if (e.code !== "ENOENT") throw e; return false; });
 }
 
 export async function ensureLearningSite(config: AppConfig, page: Page, sessionId: string): Promise<{ siteId: string; dir: string; created: boolean }> {
@@ -149,8 +153,8 @@ export async function recordLearningEvent(
       journal.updatedAt = now;
       journal.key = key;
       const safeDetails = details ? JSON.parse(JSON.stringify(details, (k, value) =>
-        ["value", "input", "body", "response", "textContent"].includes(k) ? undefined : typeof value === "string" ? redactText(value) : value)) : undefined;
-      journal.events.push({ at: now, kind, url: safeUrl(page.url()), details: safeDetails, encodedAction });
+        ["value", "input", "body", "response", "textContent", "query", "expected", "frameUrl"].includes(k) ? undefined : typeof value === "string" ? redactText(value) : value)) : undefined;
+      journal.events.push({ at: now, kind, url: safeUrl(page.url(), sessionId), details: safeDetails, encodedAction });
       journal.events = journal.events.slice(-500);
       await writeJson(file, journal);
 
@@ -200,9 +204,10 @@ export async function encodeObservedExtraction(
 ): Promise<{ siteId: string; actionId: string; lifecycle: string; validated: boolean; promotion?: unknown }> {
   const context = await learningContext(config, page, sessionId);
   if (!context) throw new Error("Cannot encode a non-HTTP page");
+  checkKnowledge(config, [locator, attribute]);
   await claimAsset(config, sessionId, context.key, "action", { requested });
   const { siteId } = await ensureLearningSite(config, page, sessionId);
-  const loaded = await loadSite(config, siteId);
+  const loaded = await writableSite(config, await loadSite(config, siteId));
   const encoded = await serial(loaded.yamlPath, async () => {
     const raw = await fs.readFile(loaded.yamlPath, "utf8");
     const doc: any = YAML.parse(raw);

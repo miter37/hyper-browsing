@@ -1,4 +1,6 @@
+import { pacedInput } from "../engine/input-pacing";
 import fs from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { z } from "zod";
 import type { Page } from "playwright";
@@ -53,7 +55,7 @@ async function inspect(page: Page, manifest: Manifest, onProbe?: (p: Page) => vo
     for (const route of routes) {
       if (!hrefs.has(route.url)) return { ok: false, screens, failureClass: "structure", reason: "root_route_missing", failedRoute: route.label };
       if (!probe) { probe = await page.context().newPage(); onProbe?.(probe); }
-      const response = await probe.goto(route.url, { waitUntil: "domcontentloaded", timeout: Math.min(5000, Math.max(1, deadline - Date.now())) });
+      const response = await pacedInput(probe, () => probe!.goto(route.url, { waitUntil: "domcontentloaded", timeout: Math.min(5000, Math.max(1, deadline - Date.now())) }), route.url);
       if ((response?.status() || 0) >= 400) return { ok: false, screens, failureClass: "network", reason: "route_http_error", status: response?.status() };
       if (normalizedUrl(probe.url()) !== route.url) return { ok: false, screens, failureClass: "auth", reason: "route_redirected" };
       const child = await captureSnapshot(probe, { limit: 60 });
@@ -98,9 +100,10 @@ export async function saveOverview(c: AppConfig, page: Page, sessionId: string, 
   manifest.routes = routes.map((r, i) => ({ ...r, expectedHeading: result.screens[i + 1]?.headings[0] }));
   await serial(file, () => writeJson(file, manifest));
   // The wrapper contains no account-specific route, cookie or task input; manifest remains local.
-  const dir = path.join(c.sitesDir, context.siteId, "scripts");
+  const dir = path.join(c.sharedKnowledgeDir ? path.join(c.runtimeDir, "overviews") : c.sitesDir, context.siteId, "scripts");
   await fs.mkdir(dir, { recursive: true });
-  const wrapper = `import { runOverviewCli } from '../../../scripts/site-overview.mjs';\nawait runOverviewCli(${JSON.stringify(context.siteId)});\n`;
+  const runner = c.publicSitesDir ? pathToFileURL(path.join(c.root, "scripts/site-overview.mjs")).href : "../../../scripts/site-overview.mjs";
+  const wrapper = `import { runOverviewCli } from ${JSON.stringify(runner)};\nawait runOverviewCli(${JSON.stringify(context.siteId)});\n`;
   await fs.writeFile(path.join(dir, `${context.siteId}_overview.mjs`), wrapper, "utf8");
   await markOverviewUpdated(c, context.key);
   await recordLearningMetric(c, { sessionId, kind: "overview-save", siteId: context.siteId, revision: overviewRevision(manifest), repair: Boolean(recovery?.repairNeeded), durationMs: Date.now() - started });

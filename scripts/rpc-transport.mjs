@@ -6,6 +6,15 @@ export function cliOwner(explicit) {
   return key ? 'cli-' + crypto.createHash('sha256').update(key).digest('hex').slice(0, 32) : undefined;
 }
 
+/** Reject accidental fall-through to the top document on both CLI paths. */
+export function cliFrame(method, frame) {
+  if (frame === undefined) return {};
+  if (!frame.trim() || frame.startsWith('--')) throw new Error('Missing --frame value.');
+  const supported = ['snapshot','list','verify','selectDates','fillTravel','fileInputs','attachFiles','scroll','waitFor','extract','forms','click','hover','fill','select','press'];
+  if (!supported.some(op => method === 'page.' + op)) throw new Error('This command does not accept --frame.');
+  return { frame };
+}
+
 /** A missed reply never proves a transmitted action did not run. Only status reads may follow it. */
 export async function postRpc({endpoint,token,method,params={},timeoutMs=35000,completionWaitMs=60000,requestId=crypto.randomUUID()}) {
   const controller=new AbortController();

@@ -1,3 +1,6 @@
+import { writableSite } from "./site-loader";
+import { writeTextAtomic } from "../runtime/learning-policy";
+import { checkKnowledge } from "../runtime/knowledge-safety";
 import fs from "node:fs/promises";
 import YAML from "yaml";
 import type { Page } from "playwright";
@@ -56,13 +59,14 @@ async function rewrite(loaded: LoadedSite, change: (doc: any) => void) {
     const doc = YAML.parse(raw);
     change(doc);
     SiteSchema.parse(doc);
-    await fs.writeFile(loaded.yamlPath, YAML.stringify(doc, { lineWidth: 0 }), "utf8");
+    await writeTextAtomic(loaded.yamlPath, YAML.stringify(doc, { lineWidth: 0 }));
   });
 }
 
 /** Puts a working strategy first for an element; older strategies stay as fallbacks (at most 6 kept). */
 export async function saveElementStrategy(c: AppConfig, loaded: LoadedSite, elementId: string, strategy: LocatorStrategy, how: "self" | "agent", sessionId?: string) {
-  await rewrite(loaded, (doc) => {
+  checkKnowledge(c, strategy);
+  await rewrite(await writableSite(c, loaded), (doc) => {
     const el = doc.elements?.[elementId];
     if (!el) throw new Error(`Unknown element: ${elementId}`);
     const same = (s: any) => JSON.stringify(s) === JSON.stringify(strategy);
@@ -74,7 +78,8 @@ export async function saveElementStrategy(c: AppConfig, loaded: LoadedSite, elem
 
 export async function saveUrlTemplate(c: AppConfig, loaded: LoadedSite, name: string, template: string, sessionId?: string) {
   if (!/^https?:\/\//i.test(template) && !template.startsWith("/")) throw new Error("A URL template is an http(s) URL or a path, with {name} placeholders");
-  await rewrite(loaded, (doc) => {
+  checkKnowledge(c, template);
+  await rewrite(await writableSite(c, loaded), (doc) => {
     doc.urlTemplates = doc.urlTemplates || {};
     if (!(name in doc.urlTemplates)) throw new Error(`Unknown URL template: ${name}`);
     doc.urlTemplates[name] = template;

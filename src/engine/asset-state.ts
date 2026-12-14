@@ -17,7 +17,7 @@ export async function actionRevision(loaded: LoadedSite, actionId: string): Prom
   const site = loaded.definition; const action = site.actions[actionId];
   if (!action) throw new Error(`Unknown action: ${actionId}`);
   const codeAction = action.implementation.kind === "code" || Object.values(action.variants || {}).some(v => v.implementation?.kind === "code");
-  const code = codeAction ? await fs.readFile(path.join(loaded.dir, "actions.ts"), "utf8").catch((e: any) => {
+  const code = codeAction ? await fs.readFile(path.join(loaded.codeDir || loaded.dir, "actions.ts"), "utf8").catch((e: any) => {
     if (e.code === "ENOENT") return "<missing-actions-module>";
     throw e;
   }) : undefined;
@@ -69,8 +69,24 @@ export function hasSemanticVerification(conditions: any[]): boolean {
   return conditions.some(semantic);
 }
 interface AssetRecord { site: string; asset: string; revision: string; suspended: boolean; reason?: string; at: number; sessionId: string }
-const statePath = (c: AppConfig) => path.join(c.runtimeDir, "learning", "asset-state.json");
+const statePath = (c: AppConfig) => path.join(c.sharedKnowledgeDir ?? c.runtimeDir, "learning", "asset-state.json");
 const recordKey = (site: string, asset: string, revision: string) => JSON.stringify([site, asset, revision]);
+/** A single state read per briefing. Only hash actions with a previously broken revision. */
+export async function briefingStatus(c: AppConfig, loaded: LoadedSite) {
+  const site = loaded.definition.site.id;
+  const states = await readJson<Record<string, AssetRecord>>(statePath(c), {});
+  const affected = new Set(Object.values(states).filter(v => v.site === site && v.suspended).map(v => v.asset));
+  const unavailable: string[] = [], validate: string[] = [];
+  for (const id of affected) {
+    if (!loaded.definition.actions[id]) continue;
+    const revision = await actionRevision(loaded, id);
+    const current = states[recordKey(site, id, revision)];
+    if (!current) validate.push(id);
+    else if (current.suspended) unavailable.push(id);
+  }
+  return { unavailable, validate };
+}
+
 export async function assetStatus(c: AppConfig, site: string, asset: string, revision: string) {
   const states = await readJson<Record<string, AssetRecord>>(statePath(c), {});
   const current = states[recordKey(site, asset, revision)];

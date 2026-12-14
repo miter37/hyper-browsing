@@ -1,6 +1,7 @@
+import { checkKnowledge } from "./knowledge-safety";
 import path from "node:path";
 import type { AppConfig } from "../config";
-import { readJson, writeJson, serial, safeSession, recordLearningMetric, type SiteNote } from "./learning-policy";
+import { readJson, writeJson, serial, safeSession, recordLearningMetric, notesPath, splitNotes, visibleNotes, noteIsCurrent, type NoteScope, type SiteNote } from "./learning-policy";
 
 /**
  * Site memory: short, evidence-backed facts about a site, drafted by the engine from what actually happened in a
@@ -36,16 +37,15 @@ export interface MemoryStep {
 }
 interface MemoryJournal { sessionId: string; steps: MemoryStep[] }
 
-export interface MemoryFact { id: string; capability: string; text: string; key: string; evidence: string }
+export interface MemoryFact { scope?: NoteScope; id: string; capability: string; text: string; key: string; evidence: string }
 
 const journalFile = (c: AppConfig, sessionId: string) => path.join(c.runtimeDir, "observations", `memory-${safeSession(sessionId)}.json`);
-const notesFile = (c: AppConfig) => path.join(c.runtimeDir, "learning", "notes.json");
 
 // Text typed in this session, kept in daemon memory only, to tell which URL parameter carries a search.
 const typed = new Map<string, string[]>();
 export function rememberTyped(sessionId: string, value: unknown) {
   const v = String(value ?? "").trim();
-  if (!v) return;
+  if (!v || memoryMode() === "off") return;
   const list = typed.get(sessionId) || [];
   list.push(v.toLowerCase());
   typed.set(sessionId, list.slice(-5));
@@ -54,40 +54,73 @@ export function forgetTyped(sessionId: string) { typed.delete(sessionId); }
 
 // Parameters that identify a visit, an ad click or a tracking session rather than what the page shows.
 const TRACKING = /^(utm_\w*|fbclid|gclid|msclkid|yclid|ref|ref_|referrer|sid|aid|label|srpvid|srepoch|source_impression_id|federated_search_id|search_pageview_id|ts|_|spm|pf_rd_\w+|qid|crid|sprefix|xpid|ved|ei|uact|oq|gs_lp|sclient|sca_esv|sxsrf|ac_meta|ac_position|ac_click_type|ac_langcode|ac_suggestion_list_length|acp_id|nad_\w+|hpos|hapos|sr_order|matching_block_id|all_sr_blocks|highlighted_blocks|sr_pri_blocks|ucfs|arphpl|session\w*|token|nonce|state|code|_ga|_gl)$/i;
-function stableValue(v: string): boolean {
-  if (!v || v.length > 40) return false;
-  // Long mixed letter/digit runs are ids or tokens, not choices.
-  if (/[A-Za-z]/.test(v) && /\d/.test(v) && v.length >= 16) return false;
-  if (/^[0-9a-f-]{20,}$/i.test(v)) return false;
-  return true;
+// Keep structural choices only. Unknown parameters can carry account IDs, destinations or credentials.
+const safeName = (k: string) => /^[a-z_][a-z0-9_-]{0,39}$/i.test(k) && !TRACKING.test(k)
+  && !/(password|passwd|secret|auth|token|cookie|email|phone|address|session|signature|api_?key|user_?id)/i.test(k);
+function choice(k: string, v: string) {
+  if (/^(cate|categoryId)$/i.test(k)) return /^\d{1,8}$/.test(v);
+  return /^(sort|sorter|sort_by|sortby|order|orderby|direction|channel|domain|type|view|l)$/i.test(k)
+    && /^[a-z][a-z_.+-]{0,31}$/i.test(v);
+}
+function containsTyped(sessionId: string, value: string) {
+  const lower = value.toLowerCase().replace(/\+/g, " ");
+  return typed.get(sessionId)?.some(t => lower === t || (t.length >= 2 && lower.includes(t)));
 }
 function params(url: string): URLSearchParams | null { try { return new URL(url).searchParams; } catch { return null; } }
-function pathOf(url: string): string { try { const u = new URL(url); return u.origin + u.pathname; } catch { return ""; } }
-function hostOf(url: string): string { try { return new URL(url).hostname; } catch { return ""; } }
+export function memoryPath(raw: string, sessionId: string): string {
+  try {
+    const u = new URL(raw);
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password) return "";
+    const parts = u.pathname.split("/");
+    if (/\/(search|query|people|customers?|members?|reset-password|token|accounts?)\/[^/]/i.test(u.pathname)) return "";
+    if (parts.some(p => !/^[a-z0-9_.-]{0,45}$/i.test(p) || /\d{5}|[a-f0-9]{12}/i.test(p)
+      || /^(reset|token|invite|oauth|account|users?|profile|orders?|checkout|login|signin|auth)$/i.test(p)
+      || containsTyped(sessionId, p))) return "";
+    return u.origin + u.pathname;
+  } catch { return ""; }
+}
+function cleanStep(sessionId: string, step: Omit<MemoryStep, "at">): Omit<MemoryStep, "at"> {
+  const allowed = (k: string, v: string) => choice(k, v) && !containsTyped(sessionId, v);
+  const choices = (input?: Record<string, string>) => {
+    const entries = Object.entries(input || {}).filter(([k, v]) => allowed(k, v));
+    return entries.length ? Object.fromEntries(entries) : undefined;
+  };
+  const label = (v?: string) => v && v.length <= 60 && !/[@:/\\=\r\n]|\d{5}/.test(v) && !containsTyped(sessionId, v) ? v : undefined;
+  const ctl = step.control;
+  const control = ctl && step.kind !== "fill" ? { role: label(ctl.role), name: label(ctl.name || ctl.label || ctl.text || ctl.placeholder || ctl.testId) } : undefined;
+  return {
+    kind: step.kind, key: step.key, host: step.host, path: memoryPath(step.path, sessionId),
+    frame: typeof step.frame === "string" && /^[a-z][\w-]{0,39}$/i.test(step.frame) ? label(step.frame) : undefined,
+    frameUrl: step.frameUrl ? memoryPath(step.frameUrl, sessionId) : undefined,
+    blocked: step.blocked && { kind: label(step.blocked.kind) || "challenge", evidence: "" },
+    control, stateChange: step.stateChange, submit: step.submit,
+    queryParam: step.queryParam && safeName(step.queryParam) ? step.queryParam : undefined,
+    setParams: choices(step.setParams), keptParams: choices(step.keptParams),
+    freeParams: step.freeParams?.filter(safeName),
+    verified: step.verified?.filter(v => allowed(v.name, v.expected)),
+  };
+}
 
 /** What a URL change says: which parameter carries the typed search, and which parameters the step set. */
 // Names sites commonly give the search text. Recognised even when the address was opened directly.
 const SEARCH_KEYS = /^(q|query|k|kw|keyword|keywords|search|search_query|searchterm|search_term|st|_nkw|ss|term|text|find_desc|wd|qry)$/i;
 // A first page is where every search starts; "page=1" is not a choice anyone made.
 const FIRST_PAGE = (k: string, v: string) => /^(page|p|pg|pagenum|pageno|start|offset|from)$/i.test(k) && /^[01]$/.test(v);
-// Free text (spaces, non-Latin letters) is user input: kept as a {placeholder}, never as a value.
-const FREE_TEXT = (v: string) => /\s|[^\x00-\x7F]/.test(v);
-
 export function describeUrlChange(sessionId: string, before: string, after: string) {
   const a = params(after), b = params(before);
   if (!a) return {};
-  const recent = typed.get(sessionId) || [];
   let queryParam: string | undefined;
   const setParams: Record<string, string> = {};
   const keptParams: Record<string, string> = {};
   const freeParams: string[] = [];
   for (const [k, v] of a) {
-    if (TRACKING.test(k)) continue;
-    const lv = v.toLowerCase();
-    const typedHere = recent.some((t) => lv === t || lv.replace(/\+/g, " ") === t || (t.length >= 2 && lv.includes(t)));
-    if (!queryParam && (typedHere || (SEARCH_KEYS.test(k) && v.trim()))) { queryParam = k; continue; }
-    if (FREE_TEXT(v)) { freeParams.push(k); continue; }
-    if (!stableValue(v) || FIRST_PAGE(k, v)) continue;
+    if (!safeName(k) || !v.trim() || FIRST_PAGE(k, v)) continue;
+    if (SEARCH_KEYS.test(k) || containsTyped(sessionId, v)) { queryParam ??= k; continue; }
+    // "l" is often a location. Only preserve it as a language in a repository search.
+    if (!choice(k, v) || (k === "l" && a.get("type") !== "repositories")) {
+      if (/^(l|city|location|destination|origin|from|to|checkin|checkout)$/i.test(k)) freeParams.push(k);
+      continue;
+    }
     if (!b || b.get(k) !== v) setParams[k] = v; else keptParams[k] = v;
   }
   return { queryParam, setParams: Object.keys(setParams).length ? setParams : undefined, keptParams: Object.keys(keptParams).length ? keptParams : undefined,
@@ -95,11 +128,11 @@ export function describeUrlChange(sessionId: string, before: string, after: stri
 }
 
 export async function recordMemoryStep(c: AppConfig, sessionId: string, step: Omit<MemoryStep, "at">) {
-  if (c.learningDisabled || memoryMode() === "off" && !memoryReadEnabled()) return;
+  if (c.learningDisabled || memoryMode() === "off") return;
   const file = journalFile(c, sessionId);
   await serial(file, async () => {
     const j = await readJson<MemoryJournal>(file, { sessionId, steps: [] });
-    j.steps.push({ at: Date.now(), ...step });
+    j.steps.push({ at: Date.now(), ...cleanStep(sessionId, step) });
     j.steps = j.steps.slice(-200);
     await writeJson(file, j);
   }).catch(() => {});
@@ -116,24 +149,26 @@ const fmt = (o: Record<string, string>) => Object.entries(o).map(([k, v]) => `${
 /** Facts worth keeping from one session, each tied to the step that showed it. */
 export async function draftMemory(c: AppConfig, sessionId: string): Promise<MemoryFact[]> {
   const j = await readJson<MemoryJournal>(journalFile(c, sessionId), { sessionId, steps: [] });
+  const steps = j.steps.map(step => cleanStep(sessionId, step));
   const facts = new Map<string, MemoryFact>();
   const verified = new Map<string, Set<string>>();
-  for (const s of j.steps) if (s.kind === "verify" && s.key) for (const v of s.verified || []) {
+  for (const s of steps) if (s.kind === "verify" && s.key) for (const v of s.verified || []) {
     const set = verified.get(s.key) || new Set<string>(); set.add(`${v.name}=${v.expected}`); verified.set(s.key, set);
   }
   const confirmed = (key: string, k: string, v: string) => verified.get(key)?.has(`${k}=${v}`);
-  for (const s of j.steps) {
+  for (const s of steps) {
     const key = s.key || `host:${s.host}`;
     if (s.kind === "blocked" && s.blocked) {
-      facts.set(`${key}|blocked`, { id: "blocked", key, capability: "blocked", text: `Visits were stopped by a ${s.blocked.kind} at ${s.path} ("${s.blocked.evidence.slice(0, 80)}"). Expect it again; do not try to get past it.`, evidence: "blocked page detected" });
+      facts.set(`${key}|blocked`, { id: "blocked", key, capability: "blocked", text: `Visits were stopped by a ${s.blocked.kind} at ${s.path || s.host}. Check the current page and stop if still blocked.`, evidence: "blocked page detected" });
       continue;
     }
     if (s.frame) {
       facts.set(`${key}|frame:${s.frame}`, { id: `frame:${s.frame}`, key, capability: `frame:${s.frame}`.slice(0, 100),
-        text: `Content is inside the frame "${s.frame}"${s.frameUrl ? ` (${pathOf(s.frameUrl)})` : ""}: pass frame "${s.frame}" to read or act on it.`, evidence: `${s.kind} worked inside the frame` });
+        text: `Content is inside the frame "${s.frame}"${s.frameUrl ? ` (${s.frameUrl})` : ""}: pass frame "${s.frame}" to read or act on it.`, evidence: `${s.kind} worked inside the frame` });
     }
     // The first search of the session is the search itself; later steps that keep the query add filters, which
     // the control facts below describe on their own.
+    if (!s.path) continue;
     if (s.queryParam && !facts.has(`${key}|search`)) {
       const fixed = { ...(s.keptParams || {}), ...(s.setParams || {}) };
       const extra = [fmt(fixed), ...(s.freeParams || []).map((k) => `${k}={${k}}`)].filter(Boolean).join("&");
@@ -161,42 +196,64 @@ export async function draftMemory(c: AppConfig, sessionId: string): Promise<Memo
       const ok = Object.entries(s.setParams).some(([k, v]) => confirmed(key, k, v));
       const id = `control:${Object.keys(s.setParams).sort().join(",")}:${name}`.slice(0, 100);
       facts.set(`${key}|${id}`, { id, key, capability: id,
-        text: `${name} sets ${set} on ${s.path}${s.keptParams ? ` (the URL also had ${fmt(s.keptParams)})` : ""}${ok ? "; confirmed with verify" : ""}. A URL with ${set} gives the same result.`, evidence: `${s.kind} changed the URL` });
+        text: `${name} sets ${set} on ${s.path}${s.keptParams ? ` (the URL also had ${fmt(s.keptParams)})` : ""}${ok ? "; confirmed with verify" : ""}.`, evidence: `${s.kind} changed the URL` });
     }
   }
-  return [...facts.values()];
+  const entries = [...facts.values()];
+  // A single reused tab can visit multiple hosts with the same capability.
+  if (new Set(entries.map(f => f.key)).size > 1) {
+    for (const fact of entries) fact.id = fact.key + "|" + fact.id;
+  }
+  return entries;
 }
 
 /** Saves facts as site notes (one per fact id per site), keeping at most `perSite` engine facts per site. */
 export async function saveFacts(c: AppConfig, facts: MemoryFact[], source: "auto" | "agent", perSite = 12) {
-  if (!facts.length) return { saved: 0 };
-  return serial(notesFile(c), async () => {
-    const notes = await readJson<Array<SiteNote & { source?: string; evidence?: string }>>(notesFile(c), []);
-    let saved = 0;
+  checkKnowledge(c, facts);
+  const changes: MemoryFact[] = [];
+  for (const [file, group] of splitNotes(c, facts)) {
+    changes.push(...await saveFactGroup(file, group, source, perSite));
+  }
+  return { saved: changes.length, changes };
+}
+
+function saveFactGroup(file: string, facts: MemoryFact[], source: "auto" | "agent", perSite: number) {
+  return serial(file, async () => {
+    const notes = await readJson<Array<SiteNote & { source?: string; evidence?: string }>>(file, []);
+    for (let i = notes.length - 1; i >= 0; i--) if (!noteIsCurrent(notes[i])) notes.splice(i, 1);
+    const changes = new Map<SiteNote, MemoryFact>();
     for (const f of facts) {
       const text = f.text.slice(0, 400);
-      const i = notes.findIndex((n) => n.key === f.key && n.capability === f.capability);
+      const matches = (n: SiteNote) => n.key === f.key && n.capability === f.capability;
+      if (source === "auto" && notes.some(n => matches(n) && n.source !== "auto")) continue;
+      const i = notes.findIndex(n => matches(n) && !n.conditions);
       const value = { capability: f.capability, conditions: "", text, key: f.key, updatedAt: Date.now(), source, evidence: f.evidence };
-      if (i >= 0) { if (notes[i].text !== text || notes[i].source !== source) saved++; notes[i] = { ...notes[i], ...value }; }
-      else { notes.push(value); saved++; }
+      if (i < 0 || notes[i].text !== text || notes[i].source !== source) changes.set(value, f);
+      if (i < 0) notes.push(value);
+      else notes[i] = value;
     }
     for (const key of new Set(facts.map((f) => f.key))) {
       const engine = notes.filter((n) => n.key === key && n.source === "auto").sort((a, b) => b.updatedAt - a.updatedAt);
       for (const old of engine.slice(perSite)) notes.splice(notes.indexOf(old), 1);
     }
-    await writeJson(notesFile(c), notes);
-    return { saved };
+    await writeJson(file, notes);
+    const retained = notes.flatMap(n => changes.has(n) ? [changes.get(n)!] : []);
+    return retained;
   });
 }
 
-export async function removeNotes(c: AppConfig, key: string, capabilities: string[]) {
-  return serial(notesFile(c), async () => {
-    const notes = await readJson<SiteNote[]>(notesFile(c), []);
+export async function removeNotes(c: AppConfig, key: string, capabilities: string[], scope: NoteScope = "shared") {
+  if (!["shared", "profile"].includes(scope)) throw new Error("Invalid note scope");
+  const file = notesPath(c, capabilities.length === 1 && capabilities[0] === "blocked" ? "profile" : scope);
+  return serial(file, async () => {
+    const notes = await readJson<SiteNote[]>(file, []);
     const kept = notes.filter((n) => !(n.key === key && capabilities.includes(n.capability)));
-    await writeJson(notesFile(c), kept);
+    await writeJson(file, kept);
     return { removed: notes.length - kept.length };
   });
 }
+
+export function siteAlias(host: string) { return host.toLowerCase().replace(/^(www|prod|search)\./, ""); }
 
 // One site often spans hosts (www., prod., search.): facts of a sibling host apply too.
 const TWO_LEVEL = /\.(co|or|ne|go|ac|com|net|org|gov|edu)\.[a-z]{2}$/i;
@@ -208,13 +265,12 @@ export function baseDomain(host: string): string {
 /** The memory shown when a site is opened: short lines, newest first. */
 export async function memoryFor(c: AppConfig, key: string, host: string, max = 10) {
   if (!memoryReadEnabled()) return undefined;
-  const notes = await readJson<Array<SiteNote & { source?: string }>>(notesFile(c), []);
-  const base = baseDomain(host);
-  const sameSite = (k: string) => k === key || k === `host:${host}` || (k.startsWith("host:") && baseDomain(k.slice(5)) === base);
+  const notes = await visibleNotes(c);
+  const sameSite = (k: string) => k === key || k === `host:${host}` || (k.startsWith("host:") && siteAlias(k.slice(5)) === siteAlias(host));
   const mine = notes.filter((n) => sameSite(n.key)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, max);
   if (!mine.length) return undefined;
   return {
-    notes: mine.map((n) => `[${n.capability}] ${n.text.slice(0, 300)} (${n.source === "auto" ? "observed" : "noted"} ${new Date(n.updatedAt).toISOString().slice(0, 10)})`),
+    notes: mine.map((n) => `[${n.capability}] ${n.scope === "profile" ? "(profile only) " : ""}${n.conditions ? "(" + n.conditions + ") " : ""}${n.text.slice(0, 300)} (${n.source === "auto" ? "observed" : "noted"} ${new Date(n.updatedAt).toISOString().slice(0, 10)})`),
     hint: "Saved knowledge from earlier visits. Use it to go straight to what worked (a URL with the listed parameters, the right control or frame), then confirm the result on the page. If it is wrong, fix it with site_memory_save.",
   };
 }
@@ -247,10 +303,10 @@ export async function closeMemory(c: AppConfig, sessionId: string) {
   if (mode === "auto") {
     const r = await saveFacts(c, facts, "auto");
     await recordLearningMetric(c, { sessionId, kind: "site_memory", mode, facts: facts.length, saved: r.saved });
-    return { saved: facts.map((f) => `[${f.capability}] ${f.text}`), note: "Saved as site memory; shown on the next visit." };
+    return { saved: r.changes.map((f) => `[${f.capability}] ${f.text}`), note: r.saved ? "Saved as site memory for the next visit." : "No new site memory." };
   }
   await recordLearningMetric(c, { sessionId, kind: "site_memory", mode, facts: facts.length, saved: 0 });
-  return { draft: facts.map((f) => ({ id: f.id, text: f.text })), hint: "Facts observed in this session. Keep the useful ones with site_memory_save({sessionId, accept:[ids]})." };
+  return { draft: facts.map((f) => ({ id: f.id, text: f.text })), hint: "Facts observed in this session. Keep useful ones within 10 minutes using site_memory_save({sessionId, accept:[ids]}) from this task. No need to reopen the tab." };
 }
 
 export async function acceptDraft(c: AppConfig, sessionId: string, ids: string[]) {

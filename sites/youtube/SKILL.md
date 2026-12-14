@@ -6,6 +6,10 @@ version: 1.0.0
 
 # YouTube
 
+## Studio file selection
+
+Use the current Studio tab. Once the upload dialog is open, use `file_inputs` to inspect hidden file inputs. Distinguish video and thumbnail fields by label, type and dialog context. Use `attach_files` on the observed input ref for the user's approved file. If the input is created only on demand, use the file picker button's snapshot ref with `chooser: true` in the same command. Do not click it first. Selection may immediately start a transfer. Monitor the site's progress before closing the tab. Never infer permission to publish from permission to upload.
+
 ## Search
 
 search action with {query}; list_items returns video titles. Filters (duration, upload date) are in the Filters dialog; after choosing one the URL carries an sp=... value.

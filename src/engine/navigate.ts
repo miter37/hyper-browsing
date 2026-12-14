@@ -1,3 +1,4 @@
+import { pacedInput } from "./input-pacing";
 import type { Page } from "playwright";
 
 /**
@@ -24,7 +25,7 @@ export async function navigate(page: Page, url: string, options: { timeoutMs?: n
   const timeout = options.timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS;
   const settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
 
-  const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout });
+  const response = await pacedInput(page, () => page.goto(url, { waitUntil: "domcontentloaded", timeout }), url);
 
   let network: NavigateResult["network"] = "busy";
   try {

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { cliOwner, postRpc } from './rpc-transport.mjs';
+import { cliFrame, cliOwner, postRpc } from './rpc-transport.mjs';
 import { resolveRuntimeDir } from './runtime-home.mjs';
 
 const FALLBACK_CODE = 42;
@@ -61,7 +61,21 @@ function parseLocator(flags, boolFlags) {
 
 function mapCommandToRpcBase(positionals, flags, boolFlags) {
   const [a, b, c] = positionals;
-  if(a==='verify'&&flags.session){const input=flags['input-file']?JSON.parse(fs.readFileSync(flags['input-file'],'utf8')):flags.input?JSON.parse(flags.input):{checks:[]};return {method:'page.verify',params:{sessionId:flags.session,input}};}
+  if (a === 'file-inputs' && flags.session) return {method:'page.fileInputs', params:{sessionId:flags.session}};
+  if (a === 'attach-files' && flags.session) {
+    if (!flags.ref || [flags.file, flags.input, flags['input-file']].filter(Boolean).length !== 1)
+      throw new Error('Use --ref and exactly one of --file, --input-file or --input.');
+    const files = flags.file ? [flags.file] : JSON.parse(flags['input-file']
+      ? fs.readFileSync(flags['input-file'], 'utf8').replace(/^\uFEFF/, '') : flags.input).files;
+    return {method:'page.attachFiles', params:{sessionId:flags.session, files,
+      chooser:boolFlags.has('chooser'), confirmed:boolFlags.has('confirm')}};
+  }
+  const formMethods = new Map([['verify','page.verify'], ['select-dates','page.selectDates'], ['fill-travel','page.fillTravel']]);
+  if (formMethods.has(a) && flags.session) {
+    const input = flags['input-file'] ? JSON.parse(fs.readFileSync(flags['input-file'], 'utf8'))
+      : flags.input ? JSON.parse(flags.input) : a === 'verify' ? {checks:[]} : {};
+    return { method: formMethods.get(a), params: {sessionId:flags.session, input} };
+  }
   if (a === 'request' && b === 'status' && flags.id) return { method: 'request.status', params: { requestId: flags.id } };
 
   if (a === "health") return { method: "health", params: {} };
@@ -140,7 +154,7 @@ function mapCommandToRpcBase(positionals, flags, boolFlags) {
   }
 
   if (a === "list" && flags.session) {
-    return { method: "page.list", params: { sessionId: flags.session, query: flags.query, limit: flags.limit } };
+    return { method: "page.list", params: { sessionId: flags.session, offset: flags.offset, selector: flags.selector, query: flags.query, limit: flags.limit } };
   }
 
   if (a === "fill" && flags.session && flags.value !== undefined) {
@@ -251,6 +265,7 @@ function mapCommandToRpcBase(positionals, flags, boolFlags) {
   const input = () => flags['input-file'] ? JSON.parse(fs.readFileSync(path.resolve(flags['input-file']), 'utf8')) : flags.input ? JSON.parse(flags.input) : {};
   if (a === 'batch' && flags.session) return { method: 'batch.run', params: { sessionId: flags.session, input: input() } };
   if (a === 'learning' && b === 'finish' && flags.session) return { method: 'learning.finish', params: { sessionId: flags.session, input: input() } };
+  if (a === 'learning' && b === 'report' && flags.session) return { method: 'learning.report', params: { sessionId: flags.session } };
   if (a === 'learning' && b === 'notes' && flags.session) return { method: c === 'save' ? 'learning.notes.save' : 'learning.notes', params: { sessionId: flags.session, capability: flags.capability, input: c === 'save' ? input() : undefined } };
   if (a === 'learning' && b === 'action' && c === 'save' && flags.session) return { method: 'learning.action.save', params: { sessionId: flags.session, input: input() } };
   if (a === 'overview' && (b === 'save' || b === 'run') && flags.session) return { method: `overview.${b}`, params: { sessionId: flags.session, siteId: flags.site, input: b === 'save' ? input() : undefined } };
@@ -263,10 +278,12 @@ function mapCommandToRpcBase(positionals, flags, boolFlags) {
 export function mapCommandToRpc(positionals, flags, boolFlags) {
   if (boolFlags.has('ref')) throw new Error('Missing --ref value. Use --ref e27, or quote the legacy value: --ref \'@e27\' (PowerShell treats bare @e27 as splatting).');
   const rpc = mapCommandToRpcBase(positionals, flags, boolFlags);
+  if (boolFlags.has('frame')) throw new Error('Missing --frame value.');
+  if (rpc) Object.assign(rpc.params, cliFrame(rpc.method, flags.frame));
   if (rpc && flags.ref) {
-    if (!['page.click','page.hover','page.fill','page.select','page.press','page.extract'].includes(rpc.method)) throw new Error('This command does not accept --ref');
+    if (!['page.click','page.hover','page.fill','page.select','page.press','page.extract','page.attachFiles'].includes(rpc.method)) throw new Error('This command does not accept --ref');
     if (['role','testid','text','label','placeholder','css','nth','within'].some(k=>flags[k]!==undefined) || boolFlags.has('all')) throw new Error('Use --ref alone; references cannot be indexed, scoped, or extracted with --all');
-    rpc.params.ref = flags.ref.replace(/^@(?=e\d+$)/, ''); rpc.params.locator = undefined;
+    rpc.params.ref = flags.ref.replace(/^@(?=e\d+$)/, ''); if ('locator' in rpc.params) rpc.params.locator = undefined;
   }
   return rpc;
 }
