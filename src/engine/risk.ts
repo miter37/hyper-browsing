@@ -56,7 +56,7 @@ export function heuristicRiskFromText(text: string): Risk {
 }
 
 /** Inspect the pinned element, never the selector or the destination hostname. */
-export async function riskFromTarget(target: ActionTarget, submission=false): Promise<Risk> {
+export async function riskFromTarget(target: ActionTarget, submission=false, context?: 'calendar-day'): Promise<Risk> {
   const data = await target.evaluate((el,submission) => {
     // Authorize the owning control while keeping the clicked node pinned.
     const clickable=el.closest('button,a[href],input[type=submit],input[type=button],input[type=image],[role=button],[role=link],label,summary') || el;
@@ -89,7 +89,12 @@ export async function riskFromTarget(target: ActionTarget, submission=false): Pr
   if (!data) return 'unclassified';
   let path = '';
   try { if (data.href) { const u = new URL(data.href,data.base); path=decodeURIComponent(u.pathname)+' '+[...u.searchParams.keys()].join(' '); } } catch { return 'unclassified'; }
-  const label = withoutStatusPhrases(data.name.replace(/([a-z])([A-Z])/g,'$1 $2'));
+  // In a date grid "checkout" can name the end of a stay. Keep checking all
+  // other text, the action path and submission behavior as usual.
+  const name = context === 'calendar-day' && !data.submits && !data.href
+    ? data.name.replace(/\bselect as checkout date\.(?=\s+(?:(?:lower|higher) price\.\s+)?\d{1,2}\s*$)/i, '')
+    : data.name;
+  const label = withoutStatusPhrases(name.replace(/([a-z])([A-Z])/g,'$1 $2'));
   // Exempt only complete search-submit labels, including repeated accessible names.
   // Longer/compact actions such as SubmitOrder and every action-path cue stay protected.
   const actionLabel = data.submits && data.formSearch ? label.replace(/(?:\bsubmit\s+(?:search|query)\s*)+$/i,'search') : label;

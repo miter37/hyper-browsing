@@ -146,6 +146,8 @@ function inspect(root: Element, wanted: string) {
   for (const el of root.querySelectorAll(control + ', [data-handler="next"], [data-handler="prev"], .flatpickr-next-month, .flatpickr-prev-month')) {
     const name = (el.getAttribute("aria-label") || el.getAttribute("title") || el.querySelector("svg[aria-label]")?.getAttribute("aria-label") || el.textContent || "").toLowerCase().trim().replace(/\s+/g, "");
     const monthName = name.replace(/[.!]$/, "")
+      .replace(/^moveforwardtoswitchto(?:the)?nextmonth$/, "nextmonth")
+      .replace(/^movebackwardtoswitchto(?:the)?previousmonth$/, "previousmonth")
       .replace(/^(?:go|move|switch)to(?:the)?/, "")
       .replace(/로(?:전환|이동|넘기기)(?:하려면(?:앞으로|뒤로)이동)?(?:하세요)?$/, "");
     const next = el.matches('.ui-datepicker-next,.flatpickr-next-month,.react-datepicker__navigation--next') ||
@@ -219,7 +221,7 @@ async function readField(target: ActionTarget) {
   return { full: dates(text), short };
 }
 
-async function checkControl(target: ActionTarget) {
+async function checkControl(target: ActionTarget, context?: 'calendar-day') {
   const safe = await target.evaluate(el => {
     const link = el.closest("a[href]");
     const button = el.closest("button");
@@ -227,7 +229,7 @@ async function checkControl(target: ActionTarget) {
       (!button || button.type === "button" || (!button.form && button.type !== "reset")) &&
       (!link || link.getAttribute("href") === "#") && !el.querySelector('input,button,a[href],[role="button"]');
   });
-  if (!safe || await riskFromTarget(target) !== "read") throw new CalendarError("unsafe_calendar_control");
+  if (!safe || await riskFromTarget(target, false, context) !== "read") throw new CalendarError("unsafe_calendar_control");
 }
 
 type View = Omit<ReturnType<typeof inspect>, "nodes">;
@@ -296,7 +298,7 @@ export async function selectDates(page: Page, input: unknown) {
     if (left <= 0) throw new CalendarError("calendar_timeout");
     return Math.min(left, 1500);
   };
-  const perform = async (target: ActionTarget, action: { fill?: string; jump?: string } = {}) => {
+  const perform = async (target: ActionTarget, action: { fill?: string; jump?: string; context?: 'calendar-day' } = {}) => {
     const identity = () => target.evaluate(el => el.isConnected ? JSON.stringify([
       el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("data-date"),
       el.closest('table,[role=grid]')?.getAttribute("aria-label"), el.textContent?.slice(0, 100),
@@ -305,7 +307,7 @@ export async function selectDates(page: Page, input: unknown) {
     const original = await identity();
     return pacedInput(page, async () => {
       if (!original || await identity() !== original) throw new CalendarError("calendar_changed");
-      await checkControl(target);
+      await checkControl(target, action.context);
       const blocked = await target.evaluate(el => {
         const r = el.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -362,7 +364,7 @@ export async function selectDates(page: Page, input: unknown) {
               await scopes.get(date)?.dispose().catch(() => {});
               scopes.set(date, scope);
             } else await container.dispose();
-            await perform(targetFor(step.handle));
+            await perform(targetFor(step.handle), { context: 'calendar-day' });
             return;
           }
           if (last && !last.jumped && last.direction !== step.direction) throw new CalendarError("month_skipped");

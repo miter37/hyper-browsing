@@ -346,6 +346,13 @@ const SNAPSHOT_SCRIPT = `(opts) => {
     }
     const day = /^(\\d{1,2})(?!\\d)/.exec(String(name || "").trim());
     if (!day || Number(day[1]) > 31) return null;
+    // A shared grid caption can list two months. Prefer the cell's own full date.
+    const named = datesIn(name).filter(d => d.y);
+    if (named.length) {
+      const [d] = named;
+      if (named.length !== 1 || d.d !== Number(day[1])) return null;
+      return { date: d.y + "-" + pad(d.m) + "-" + pad(d.d) };
+    }
     let node = el.parentElement;
     for (let depth = 0; node && depth < 8; depth++, node = node.parentElement) {
       const labelled = (node.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean)

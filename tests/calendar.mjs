@@ -140,6 +140,39 @@ test('date tokens repeated by nested grid cells are counted once and verify a sh
   assert.equal((await selectDates(page,input)).actions,0);
 });
 
+test('a full date in the second month wins over a shared caption, including checkout date instructions', async t => {
+  const page = await fixture(t, `<section role="grid" aria-label="April 2027 May 2027">
+    <button aria-label="14, Friday, May 2027. Available. Select as checkout date. Lower price."
+      onclick="this.setAttribute('aria-selected','true')">14</button>
+    <button aria-label="15, Saturday, May 2027. Confirm purchase. Select as checkout date."
+      onclick="this.remove()">15</button>
+  </section>`);
+  const {elements} = await captureSnapshot(page, {references:referencesFor(page), limit:10});
+  assert.equal(elements.find(e => e.name?.startsWith('14,')).date, '2027-05-14');
+  const selected = await selectDates(page, {start:'2027-05-14'});
+  assert.equal(selected.outcome, 'APPLIED', JSON.stringify(selected));
+  const refused = await selectDates(page, {start:'2027-05-15'});
+  assert.equal(refused.reason, 'unsafe_calendar_control');
+  assert.equal(await page.getByText('15').count(), 1);
+});
+
+test('descriptive month controls work in both directions without matching unrelated actions', async t => {
+  const page = await fixture(t, `
+    <button aria-label="Move forward to switch to the next month." onclick="grid.setAttribute('aria-label','February 2030')">→</button>
+    <button aria-label="Move backward to switch to the previous month." onclick="grid.setAttribute('aria-label','January 2030')">←</button>
+    <button aria-label="Move forward to switch to the next month and book" onclick="this.remove()">Book</button>
+    <section id="grid" role="grid" aria-label="January 2030">
+      <button onclick="this.setAttribute('aria-selected','true')">10</button>
+      <button onclick="this.setAttribute('aria-selected','true')">12</button>
+    </section>`);
+  for (const start of ['2030-02-10', '2030-01-12']) {
+    const result = await selectDates(page, {start});
+    assert.equal(result.outcome, 'APPLIED', JSON.stringify(result));
+    assert.equal(result.moves, 1);
+  }
+  assert.equal(await page.getByText('Book').count(), 1);
+});
+
 test('backwards month navigation respects the travel budget', async t => {
   const page=await fixture(t,`<button aria-label="Previous month" onclick="document.querySelector('section').setAttribute('aria-label','December 2029')">←</button>
     <section role="grid" aria-label="January 2030"><button onclick="this.setAttribute('aria-selected','true')">10</button></section>`);
