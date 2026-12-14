@@ -12,7 +12,7 @@ Connect an agent over MCP, run a command from the terminal, or load the [agent s
 
 ![Chrome searches Osaka on Airbnb, advances the calendar four months, selects May 10–14, adds two adults and one child, and displays stays on a map](assets/airbnb-search.gif)
 
-[Watch the MP4 at 30 fps](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [Agent timing comparison](#agent-timings)
+[Download MP4 · 30 fps · 2.1 MB](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [Agent timing comparison](#agent-timings)
 
 **Four month advances and two dates in 4.46 seconds.** One `select_dates` call moved the calendar and verified both dates. The full recording shows a scripted MCP run at 1× from the loaded homepage to the results, with site memory and learning disabled. No reservation was made.
 

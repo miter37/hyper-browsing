@@ -12,7 +12,7 @@ MCP 클라이언트, 터미널, [에이전트 스킬](SKILL.md)에서 사용할 
 
 ![Chrome에서 Airbnb 오사카를 검색하고 달력을 네 달 넘겨 5월 10~14일을 선택한 뒤 성인 2명과 아동 1명을 설정하고 지도에서 숙소를 확인하는 장면](assets/airbnb-search.gif)
 
-[고화질 MP4로 보기 · 30fps](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [에이전트 소요 시간 비교](#에이전트-소요-시간)
+[고화질 MP4 다운로드 · 30fps · 2.1 MB](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [에이전트 소요 시간 비교](#에이전트-소요-시간)
 
 **달력을 네 달 넘기고 두 날짜를 확인하기까지 4.46초**가 걸렸습니다. `select_dates`를 한 번 호출해 체크인과 체크아웃을 모두 처리했습니다. 사이트 기억과 학습을 끄고 MCP 명령을 스크립트로 실행해, 첫 화면이 로드된 뒤부터 검색 결과가 뜰 때까지 원속도로 녹화했습니다. 예약은 진행하지 않았습니다.
 
