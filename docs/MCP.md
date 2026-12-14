@@ -4,7 +4,24 @@ Hyper-Browsing exposes its real Chrome automation engine through a **local stdio
 
 The MCP adapter uses the existing **token-authenticated localhost BrowserDaemon RPC**. It does not launch a second Playwright browser, bypass confirmation, or copy Chrome cookies to an external service.
 
-## From source (works immediately)
+## From npm
+
+With Node.js 20+ and local Chrome installed, add this entry to a client that uses `mcpServers`. It starts the [npm release](https://www.npmjs.com/package/hyper-browsing) over stdio.
+
+```json
+{
+  "mcpServers": {
+    "hyper-browsing": {
+      "command": "npx",
+      "args": ["--yes", "hyper-browsing@0.3.0", "mcp"]
+    }
+  }
+}
+```
+
+Restart the client and call `browser_profiles` to check the connection. The first launch may take longer while npm downloads the package.
+
+## From source
 
 Requires Node.js 20+, installed Google Chrome and local dependencies.
 
@@ -17,7 +34,7 @@ node bin/hyper-browsing.mjs mcp
 
 The MCP process speaks JSON-RPC over stdin/stdout. It is meant to be started by an MCP client, not used as an interactive terminal. The first actual tool call starts or reuses the browser daemon. The first daemon records a runtime home for the machine user. Other entry points reuse it. A source checkout initially defaults to `.runtime` and an npm installation to `~/.hyper-browsing`. Set `WEBAGENT_RUNTIME_DIR` to select a separate runtime. Within one runtime, profiles share learned procedures and statistics while retaining their own browser state and raw observations.
 
-## Client configuration
+### Client configuration
 
 For Claude Desktop or Cursor, add a local stdio MCP server entry and replace the absolute path:
 
@@ -33,21 +50,6 @@ For Claude Desktop or Cursor, add a local stdio MCP server entry and replace the
 ```
 
 On Windows, use a full path such as `C:\\work\\hyper-browsing\\bin\\hyper-browsing.mjs` (JSON strings require doubled backslashes). The MCP settings location differs by client; use its current "Add MCP server" interface.
-
-**After the npm package is actually published**, an npm-based configuration becomes possible:
-
-```json
-{
-  "mcpServers": {
-    "hyper-browsing": {
-      "command": "npx",
-      "args": ["--yes", "hyper-browsing", "mcp"]
-    }
-  }
-}
-```
-
-The npm package name/availability must be verified at publication time. The repository containing a `bin` field alone does not mean the package has been published.
 
 ## Tools
 

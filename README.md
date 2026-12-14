@@ -13,7 +13,7 @@
 
 [Quick start](#quick-start) · [MCP](docs/MCP.md) · [CLI](docs/COMMANDS.md) · [Agent skill](SKILL.md) · [Timings](#input-timing) · [Privacy](#privacy-and-permissions)
 
-[![CI](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml/badge.svg)](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml) [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d)](package.json) [![MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![npm](https://img.shields.io/npm/v/hyper-browsing)](https://www.npmjs.com/package/hyper-browsing) [![CI](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml/badge.svg)](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml) [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d)](package.json) [![MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 ## Live demo · Airbnb without site memory
 
@@ -27,30 +27,22 @@
 
 ## Quick start
 
-Install **Node.js 20+**, **Google Chrome**, and **Git** on Windows, macOS, or Linux. Run these commands from a terminal.
+Install **Node.js 20+** and **Google Chrome** on Windows, macOS, or Linux. Check the [npm release](https://www.npmjs.com/package/hyper-browsing) from a terminal.
 
 ```sh
-git clone https://github.com/miter37/hyper-browsing.git
-cd hyper-browsing
-npm ci
-node bin/hyper-browsing.mjs doctor
+npx --yes hyper-browsing@0.3.0 --version
 ```
-
-Choose one of the following ways to run your first task.
 
 ### Connect an MCP client
 
-Add this entry to your client's MCP configuration. Replace the example path with the absolute path to your checkout. On Windows, forward slashes work in the JSON path.
+Add this entry to your MCP configuration. For a Git checkout, use the [source configuration](docs/MCP.md#from-source).
 
 ```json
 {
   "mcpServers": {
     "hyper-browsing": {
-      "command": "node",
-      "args": [
-        "/absolute/path/to/hyper-browsing/bin/hyper-browsing.mjs",
-        "mcp"
-      ]
+      "command": "npx",
+      "args": ["--yes", "hyper-browsing@0.3.0", "mcp"]
     }
   }
 }
@@ -61,16 +53,16 @@ Restart the client and ask the agent to list Chrome profiles, open `https://exam
 ### Run a terminal session
 
 ```sh
-node bin/hyper-browsing.mjs browser profiles
-node bin/hyper-browsing.mjs session open --owner demo --url https://example.com
+npx --yes hyper-browsing@0.3.0 browser profiles
+npx --yes hyper-browsing@0.3.0 session open --owner demo --url https://example.com
 ```
 
 Copy the returned session ID into the commands below. To use a specific profile, add `--profile "NAME"` to the open command using a name from the list. If the response contains a queue ticket, run `session wait --owner demo --ticket TICKET` with the same CLI until the session is ready.
 
 ```sh
-node bin/hyper-browsing.mjs snapshot --owner demo --session SESSION_ID --limit 12
-node bin/hyper-browsing.mjs learning report --owner demo --session SESSION_ID
-node bin/hyper-browsing.mjs session close --owner demo --all
+npx --yes hyper-browsing@0.3.0 snapshot --owner demo --session SESSION_ID --limit 12
+npx --yes hyper-browsing@0.3.0 learning report --owner demo --session SESSION_ID
+npx --yes hyper-browsing@0.3.0 session close --owner demo --all
 ```
 
 The report covers **closed sessions**, so it can be empty on a first visit. Use a unique owner for each concurrent task. The final command closes only that owner's tabs across profiles.

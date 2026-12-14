@@ -13,7 +13,7 @@
 
 [빠른 시작](#빠른-시작) · [MCP](docs/MCP.md) · [CLI](docs/COMMANDS.md) · [에이전트 스킬](SKILL.md) · [속도 측정](#입력-속도) · [개인정보와 권한](#개인정보와-권한)
 
-[![CI](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml/badge.svg)](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml) [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d)](package.json) [![MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![npm](https://img.shields.io/npm/v/hyper-browsing)](https://www.npmjs.com/package/hyper-browsing) [![CI](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml/badge.svg)](https://github.com/miter37/hyper-browsing/actions/workflows/ci.yml) [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d)](package.json) [![MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 ## 실전 시연 · 사이트 기억 없이 Airbnb 숙소 찾기
 
@@ -27,30 +27,22 @@
 
 ## 빠른 시작
 
-Windows, macOS, Linux에서 **Node.js 20 이상**, **Google Chrome**, **Git**을 설치한 뒤 터미널에서 실행합니다.
+Windows, macOS, Linux에서 **Node.js 20 이상**과 **Google Chrome**을 설치하세요. 다음 명령으로 [npm 배포판](https://www.npmjs.com/package/hyper-browsing)을 실행해 버전을 확인할 수 있습니다.
 
 ```sh
-git clone https://github.com/miter37/hyper-browsing.git
-cd hyper-browsing
-npm ci
-node bin/hyper-browsing.mjs doctor
+npx --yes hyper-browsing@0.3.0 --version
 ```
-
-설치가 끝나면 아래 두 방법 중 하나로 첫 작업을 시작하세요.
 
 ### MCP 클라이언트 연결
 
-클라이언트의 MCP 설정에 아래 항목을 추가합니다. 예시 경로는 저장소를 내려받은 위치에 맞춰 절대 경로로 바꾸세요. Windows에서도 JSON 경로에 슬래시를 사용할 수 있습니다.
+클라이언트의 MCP 설정에 아래 항목을 추가하세요. Git으로 설치했다면 [소스 설치용 설정](docs/MCP.md#from-source)을 사용할 수 있습니다.
 
 ```json
 {
   "mcpServers": {
     "hyper-browsing": {
-      "command": "node",
-      "args": [
-        "/absolute/path/to/hyper-browsing/bin/hyper-browsing.mjs",
-        "mcp"
-      ]
+      "command": "npx",
+      "args": ["--yes", "hyper-browsing@0.3.0", "mcp"]
     }
   }
 }
@@ -61,16 +53,16 @@ node bin/hyper-browsing.mjs doctor
 ### 터미널에서 실행
 
 ```sh
-node bin/hyper-browsing.mjs browser profiles
-node bin/hyper-browsing.mjs session open --owner demo --url https://example.com
+npx --yes hyper-browsing@0.3.0 browser profiles
+npx --yes hyper-browsing@0.3.0 session open --owner demo --url https://example.com
 ```
 
 반환된 세션 ID를 아래 명령의 `SESSION_ID` 자리에 넣습니다. 특정 프로필을 쓰려면 목록에서 이름을 확인하고 열기 명령에 `--profile "이름"`을 추가하세요. 대기표를 받았다면 같은 CLI에서 `session wait --owner demo --ticket TICKET`으로 차례가 올 때까지 기다립니다.
 
 ```sh
-node bin/hyper-browsing.mjs snapshot --owner demo --session SESSION_ID --limit 12
-node bin/hyper-browsing.mjs learning report --owner demo --session SESSION_ID
-node bin/hyper-browsing.mjs session close --owner demo --all
+npx --yes hyper-browsing@0.3.0 snapshot --owner demo --session SESSION_ID --limit 12
+npx --yes hyper-browsing@0.3.0 learning report --owner demo --session SESSION_ID
+npx --yes hyper-browsing@0.3.0 session close --owner demo --all
 ```
 
 보고서는 **종료된 세션**을 집계하므로 첫 방문에는 통계가 비어 있을 수 있습니다. 병렬 작업마다 서로 다른 `--owner` 값을 사용하세요. 마지막 명령은 모든 프로필에서 해당 작업이 연 탭만 닫습니다.
