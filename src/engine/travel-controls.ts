@@ -44,6 +44,15 @@ function counters(root: Element) {
       break;
     }
   }
+  // A picker can expose its outgoing or incoming controls before they accept input.
+  // Wait for the whole panel instead of accidentally choosing one of two copies.
+  if (rows.length && document.getAnimations().some(animation => {
+    const effect = animation.effect;
+    if (animation.playState !== "running" || !(effect instanceof KeyframeEffect) ||
+        !Number.isFinite(effect.getTiming().iterations)) return false;
+    const panel = effect.target;
+    return panel && rows.some(({ plus, minus }) => panel.contains(plus) && panel.contains(minus));
+  })) return [];
   return rows;
 }
 

@@ -213,9 +213,15 @@ class TravelForm {
         if (counts[change.key] !== change.from) throw new Stop("counter_changed", counts);
         const handle = await rows.evaluateHandle((items, { key, direction }) =>
           items.find(row => row.key === key)![direction > 0 ? "plus" : "minus"], change);
-        try { await this.act(targetFor(handle as Handle), "click", "", async () =>
-          (await this.counts(scope))[change.key] === change.from); }
-        finally { await handle.dispose().catch(() => {}); }
+        try {
+          const target = targetFor(handle as Handle);
+          // JS-driven pickers can slide without registering a Web Animation. A click
+          // during motion may scroll the document and dismiss the picker.
+          await (handle as Handle).waitForElementState("stable", { timeout: 1200 })
+            .catch(() => { throw new Stop("counter_not_ready"); });
+          if ((await this.counts(scope))[change.key] !== change.from) throw new Stop("counter_changed");
+          await this.dispatch(target, "click", "");
+        } finally { await handle.dispose().catch(() => {}); }
       }
       return counts;
     } finally { await rows.dispose().catch(() => {}); }
@@ -280,7 +286,9 @@ class TravelForm {
       while (actual[key] !== wanted) {
         const from = actual[key]!;
         const direction = Math.sign(wanted - from);
-        await this.counts(spec.scope, { key, from, direction });
+        // Resolve the unique counter after the queue wait. A render may have replaced
+        // its buttons in the meantime. Never repeat a click after dispatch.
+        await pacedInput(this.page, () => this.counts(spec.scope, { key, from, direction }));
         actual = await this.until(async () => {
           const current = await this.counts(spec.scope);
           if (current[key] === undefined || current[key] === from) return;

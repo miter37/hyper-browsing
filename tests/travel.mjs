@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { browserOptions } from './browser-options.mjs';
 import { fillTravel } from '../src/engine/travel.ts';
 import { selectDates } from '../src/engine/calendar.ts';
-import { pacedInput, retryDelay } from '../src/engine/input-pacing.ts';
+import { inputDelay, pacedInput, retryDelay } from '../src/engine/input-pacing.ts';
 import { executePrimitive } from '../src/engine/execute.ts';
 import { mapCommandToRpc } from '../scripts/webctl-rpc.mjs';
 import { runTool } from '../scripts/mcp-tools.mjs';
@@ -35,6 +35,7 @@ const counters = `<button id=open aria-expanded="false" onclick="panel.hidden=fa
 const family = {kind:'guests', field:{css:'#open'}, rooms:1, adults:3, ages:[10]};
 
 test('guest rows support translated buttons, read-only counts and paired icons, and verify age labels', async t => {
+  t.mock.method(inputDelay, 'sampleMs', () => 250);
   const page = await fixture(t, counters);
   const result = await fillTravel(page, {steps:[family]});
   assert.equal(result.outcome, 'APPLIED', JSON.stringify(result));
@@ -42,9 +43,51 @@ test('guest rows support translated buttons, read-only counts and paired icons, 
   assert.equal(await page.inputValue('#age'), 'ten');
   const times = await page.evaluate(()=>window.times);
   assert.equal(times.length,3);
-  assert.ok(times.slice(1).every((x,i)=>x-times[i]>=490));
+  assert.ok(times.slice(1).every((x,i)=>x-times[i]>=240));
   const {field,...current} = family;
   assert.equal((await fillTravel(page, {steps:[current]})).actions, 0);
+});
+
+test('a moving guest panel settles before the first increment even without input spacing', async t => {
+  t.mock.method(inputDelay, 'sampleMs', () => 0);
+  const page = await fixture(t, `
+    <button id="open" onclick="panel.hidden=false;panel.animate([{opacity:0},{opacity:1}],{duration:400})">Guests</button>
+    <div id="panel" hidden>
+      <div>Adults</div>
+      <button aria-label="minus">-</button><span id="count">1</span>
+      <button aria-label="plus" onclick="window.attempts++;if(!panel.getAnimations().length) count.textContent=2">+</button>
+    </div><script>window.attempts=0</script>`);
+  const result = await fillTravel(page, {steps:[{kind:'guests',field:{css:'#open'},adults:2}]});
+  assert.equal(result.outcome, 'APPLIED', JSON.stringify(result));
+  assert.equal(await page.evaluate(() => window.attempts), 1);
+});
+
+test('a count changed while a JS-driven picker slides is rechecked before clicking', async t => {
+  t.mock.method(inputDelay, 'sampleMs', () => 0);
+  const page = await fixture(t, `
+    <button id="open" onclick="slide()">Guests</button>
+    <div id="panel" hidden>
+      <div>Adults</div>
+      <button aria-label="minus">-</button><span id="count">1</span>
+      <button aria-label="plus" onclick="window.clicked=true; count.textContent=3">+</button>
+    </div>
+    <script>
+      function slide() {
+        panel.hidden = false;
+        let frame = 0;
+        const move = () => {
+          panel.style.transform = 'translateX(' + frame + 'px)';
+          if (++frame < 25) requestAnimationFrame(move);
+          else count.textContent = 2;
+        };
+        move();
+      }
+    </script>`);
+  const result = await fillTravel(page, {steps:[{kind:'guests',field:{css:'#open'},adults:2}]});
+  // On slow runners the count may already be correct at the first observation.
+  assert.ok(result.reason === 'counter_changed' || result.outcome === 'APPLIED', JSON.stringify(result));
+  assert.equal(await page.evaluate(() => window.clicked), undefined);
+  assert.equal(await page.innerText('#count'), '2');
 });
 
 test('ambiguous rooms and invalid plans do not mutate the form', async t => {
@@ -96,7 +139,8 @@ test('travel steps use exact airport code, cabin, dates, and rental times withou
   assert.equal(invalid.reason,'time_unavailable');
 });
 
-test('a challenge appearing between two dates stops the next input', async t => {
+test('a challenge stops the next date even with no artificial delay', async t => {
+  t.mock.method(inputDelay, 'sampleMs', () => 0);
   const page = await fixture(t, '<input id=a type=date onchange="document.querySelector(\'p\').textContent=\'로봇이 아닌지 인증이 필요합니다.\'"><input id=b type=date><p></p>');
   const result=await selectDates(page,{start:'2030-03-01',end:'2030-03-02',startField:{css:'#a'},endField:{css:'#b'}});
   assert.equal(result.reason,'verification_required',JSON.stringify(result));
@@ -105,6 +149,7 @@ test('a challenge appearing between two dates stops the next input', async t => 
 });
 
 test('two independent contexts on one host share FIFO pacing with no read lock', async t => {
+  t.mock.method(inputDelay, 'sampleMs', () => 250);
   const a = await fixture(t,'<button>A</button>','queue');
   const b = await fixture(t,'<button>B</button>','queue');
   const log=[];
@@ -112,10 +157,11 @@ test('two independent contexts on one host share FIFO pacing with no read lock',
   assert.equal(await b.innerText('button'),'B');
   await Promise.all(tasks);
   assert.deepEqual(log.map(([i])=>i),[0,1,2]);
-  assert.ok(log[1][1]-log[0][1]>=490 && log[2][1]-log[1][1]>=490);
+  assert.ok(log[1][1]-log[0][1]>=240 && log[2][1]-log[1][1]>=240);
 });
 
 test('429 respects Retry-After across contexts, other hosts remain independent', async t => {
+  t.mock.method(inputDelay, 'sampleMs', () => 0);
   const a=await fixture(t,'<button>A</button>','limited');
   const b=await fixture(t,'<button onclick="window.clicked=true">B</button>','limited');
   const c=await fixture(t,'<button>C</button>','independent');

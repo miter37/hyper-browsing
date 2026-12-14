@@ -12,9 +12,9 @@ Connect an agent over MCP, run a command from the terminal, or load the [agent s
 
 ![Chrome searches Osaka on Airbnb, advances the calendar four months, selects May 10–14, adds two adults and one child, and displays stays on a map](assets/airbnb-search.gif)
 
-[Download MP4 · 30 fps · 2.1 MB](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [Agent timing comparison](#agent-timings)
+[Download MP4 · 30 fps · 2.1 MB](https://raw.githubusercontent.com/miter37/hyper-browsing/main/assets/airbnb-search.mp4) · [Current input timings](#input-timing) · [Agent comparison](#agent-timings)
 
-**Four month advances and two dates in 4.46 seconds.** One `select_dates` call moved the calendar and verified both dates. The full recording shows a scripted MCP run at 1× from the loaded homepage to the results, with site memory and learning disabled. No reservation was made.
+**Four month advances and two dates in 4.46 seconds with the previous pacing policy.** One `select_dates` call moved the calendar and verified both dates. The full recording shows a scripted MCP run at 1× from the loaded homepage to the results, with site memory and learning disabled. No reservation was made.
 
 > **Try asking**
 >
@@ -87,9 +87,34 @@ For shell agents, [SKILL.md](SKILL.md) describes the workflow using `./bin/webct
 
 [CLI reference](docs/COMMANDS.md) · [Execution model](docs/EXECUTION.md) · [Verification](docs/VERIFICATION.md)
 
+## Input timing
+
+*In-house measurements · December 2026 · Chrome 160*
+
+Each input independently gets either **no added delay** (50%) or **250–500 ms** (50%). Time spent reading the page between actions counts toward that interval. Both test modes preserve the per-host queue, rendering checks, value checks and rate limits.
+
+| Scripted task | No added delay | Current default |
+| --- | ---: | ---: |
+| Local calendar · four month advances and two dates | **1.55 s** | **2.22 s** |
+| Airbnb · five month advances and two dates | 2.20 s | 2.92 s |
+| Airbnb · entire Osaka form, including dates | 9.82 s | 10.39 s |
+
+The local test alternated order across ten pairs with a 260 ms slide animation. Run `node --import tsx tests/benchmark-input-pacing.mjs` from a checkout to repeat it.
+
+On Airbnb, each column averages two runs in fresh browsers, one for June 7–11 and one for June 14–18, 2027. We timed the loaded form through verification of Osaka, two adults and one child, stopping before Search. Times include the price tooltip and UI transitions. During development a moving guest picker closed on scroll. We fixed that behavior, replayed the failing timing and measured both modes again. [Timing records](docs/input-timings.csv) · [Input policy](docs/EXECUTION.md)
+
+<details>
+<summary>Read-only checks</summary>
+
+Reading the visible page text after navigation took 44 / 74 ms on Hacker News, 66 / 62 ms on Wikipedia and 52 / 45 ms on GitHub (no delay / default, one pair each). Reads never request an input delay. These single observations illustrate run-to-run variation.
+
+</details>
+
 ## Agent timings
 
-*In-house comparison · December 2026*
+*Earlier in-house comparison · December 2026 · 500–1,000 ms spacing*
+
+These runs include agent reasoning and browser startup. The table above isolates scripted interactions.
 
 **Both agents completed all five tasks.** Hyper-Browsing finished the first Airbnb form in **81.4 s**. Plain Playwright was faster on the repeat and on all three lookups.
 

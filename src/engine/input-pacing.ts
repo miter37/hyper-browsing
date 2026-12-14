@@ -100,11 +100,17 @@ export async function checkPage(page: Page, key = keyOf(page, page.url())) {
   checkLane(laneFor(key));
 }
 
-export function sampleInputDelayMs(): number { return randomInt(500, 1001); }
+export function sampleInputDelayMs(draw: (max: number) => number = randomInt): number {
+  return draw(2) === 0 ? 0 : 250 + draw(251);
+}
+
+// Tests and benchmarks can replace the sampler without bypassing the queue or page checks.
+export const inputDelay = { sampleMs: sampleInputDelayMs };
 
 // A sub-action (e.g. Enter after fill) already owns its outer action's lane.
 export async function waitBeforeInput(page: Page) {
-  await sleep(sampleInputDelayMs());
+  const delay = inputDelay.sampleMs();
+  if (delay > 0) await sleep(delay);
   await checkPage(page, keyOf(page, page.url()));
 }
 
@@ -121,14 +127,14 @@ export async function pacedInput<T>(page: Page, run: () => Promise<T>, destinati
   await before;
   try {
     checkLane(lane);
-    const delay = lane.ready ? lane.ready - Date.now() : destination ? 0 : sampleInputDelayMs();
+    const delay = lane.ready ? lane.ready - Date.now() : destination ? 0 : inputDelay.sampleMs();
     if (delay > 0) await sleep(delay);
     if (Date.now() - queued > 15000) throw new InputPaused("input_queue_timeout");
     if (!destination && keyOf(page, page.url()) !== key) throw new InputPaused("page_changed");
     await checkPage(page, key);
     return await run();
   } finally {
-    lane.ready = Date.now() + sampleInputDelayMs();
+    lane.ready = Date.now() + inputDelay.sampleMs();
     lane.pending--;
     release();
   }
