@@ -4,13 +4,13 @@ import type { Page } from "playwright";
 export async function navigationPreview(page: Page, result: {
   url?: string; navigationError?: unknown; status?: number | string; interstitial?: string;
   blocked?: unknown; pageState?: {state?:string; blocked?:unknown};
-}, focus?: string[], fieldsOnly = false, factsOnly = false) {
+}, focus?: string[], fieldsOnly = false, factsOnly = false, matchesOnly = false) {
   const url = result.url;
   if (!url || !/^https?:\/\//i.test(url) || result.navigationError || result.blocked || result.pageState?.blocked ||
       (result.pageState?.state && result.pageState.state !== "ready") || result.interstitial === "still" ||
       (Number(result.status) >= 400 && result.interstitial !== "passed")) return;
 
-  return page.evaluate(({expected, terms, fieldsOnly, factsOnly}) => {
+  return page.evaluate(({expected, terms, fieldsOnly, factsOnly, matchesOnly}) => {
     const body = document.body;
     if (!body || location.href !== expected || document.contentType !== "text/html") return;
     // Object methods stay self-contained when tsx serializes this callback for the browser.
@@ -29,7 +29,7 @@ export async function navigationPreview(page: Page, result: {
     // Do not automatically read login, payment or editing surfaces. Never read field values.
     const sensitive = 'input[type=password],input[autocomplete*="cc-"],input[autocomplete="one-time-code"],textarea,[contenteditable]:not([contenteditable=false])';
     if (Array.from(body.querySelectorAll(sensitive)).some(dom.visible)) return;
-    const fields: {role:string; label:string; locator?:{placeholder:string; exact:true}|{label:string; exact:true}}[] = [];
+    const fields: {role:string; label:string; scope?:string; locator?:{placeholder:string; exact:true}|{label:string; exact:true}}[] = [];
     for (const field of body.querySelectorAll<HTMLInputElement>(
       'input:not([type]), input[type=text], input[type=search], input[role=combobox], input[role=searchbox]')) {
       if (fields.length === 3) break;
@@ -44,10 +44,17 @@ export async function navigationPreview(page: Page, result: {
       // locator resolution check uniqueness and visibility again at action time.
       const locator = label.length > 90 || /[{}]/.test(label) ? undefined :
         named ? {label, exact:true as const} : {placeholder:label, exact:true as const};
-      fields.push({ role: field.getAttribute("role") || (field.type === "search" ? "searchbox" : "textbox"),
+      const controlled = field.getAttribute("aria-controls")?.trim();
+      const table = controlled && document.getElementById(controlled);
+      const scope = table && table.matches('table,[role=table],[role=grid],[role=treegrid]') && dom.visible(table) ? "table" :
+        field.closest('header,nav,[role=banner],[role=navigation]') ? "header/navigation" : undefined;
+      fields.push({ ...(scope ? {scope} : {}), role: field.getAttribute("role") || (field.type === "search" ? "searchbox" : "textbox"),
         label: label.slice(0, 90), ...(locator ? {locator} : {}) });
     }
 
+    // A lone site search needs no extra scope unless a grid may have its own filter.
+    if (fields.length===1 && fields[0].scope==="header/navigation" && !body.querySelector('table,[role=table],[role=grid],[role=treegrid]'))
+      delete fields[0].scope;
     if (fieldsOnly) return fields.length ? {partial:true,fields} : undefined;
     // When search is behind a button, expose a single observed opener, never a submit action.
     let searchOpener;
@@ -169,6 +176,7 @@ export async function navigationPreview(page: Page, result: {
     // Surface the requested evidence even when it is beyond the opening excerpt.
     // Search visible text only. Adjacent hits share one excerpt and a fixed response budget.
     const matches: string[] = [];
+    let excerptChars = 0;
     if (terms.length) {
       // A destination label can be part of a longer requested phrase, even outside <main>.
       const wanted = new Set(terms.map(t=>dom.tidy(t).toLowerCase()).filter(Boolean));
@@ -203,40 +211,104 @@ export async function navigationPreview(page: Page, result: {
           extra++;
         }
       }
-      const bodyText = dom.tidy(text);
-      const snippet = dom.tidy(excerpt);
+      // Keep line boundaries aligned with the flattened excerpts. A short
+      // label on its own line is usually a better anchor than a long modifier
+      // repeated in menus. Never use inferred phrases for an explicit focus.
+      const lines = factsOnly && (matchesOnly || text.length>leadLimit) ? text.replace(/\s+/g,s=>s.includes('\n')?'\n':' ') : '';
+      const bodyText = lines ? lines.replace(/\n/g,' ') : dom.tidy(text);
+      const snippet = matchesOnly ? '' : dom.tidy(excerpt);
       // Compare punctuation variants without changing offsets into the displayed text.
       const lower = dom.fold(bodyText);
       const offsets: number[] = [];
+      const secondary: {at:number;piece:string}[]=[];
       for (const term of terms) {
-        let query = dom.fold(dom.tidy(term));
-        if (factsOnly && linkedList && query.includes(' ') && !lower.includes(query)) {
-          const key=query.split(' ').filter(t=>t.length>=5 && !/^(?:first|current|latest|total|maximum|minimum|regular|standard)$/.test(t))
-            .sort((a,b)=>b.length-a.length).find(t=>lower.includes(t));
-          if (key) query=key;
-        }
+        if (matches.length>=6) break;
+        const query = dom.fold(dom.tidy(term));
         if (!query) continue;
-        let at = -1;
+        const hits: {at:number;size:number;score:number}[]=[];
+        if (lines && query.includes(' ') && !lower.includes(query)) {
+          const words=[...new Set(query.split(/[^\p{L}\p{N}]+/u).filter(t=>t.length>=4 || /^[가-힣]{2,}$/.test(t)))].slice(0,8);
+          for (const word of words) {
+            if (/^(?:with|from|this|that|first|most|current|latest|total|maximum|minimum|regular|standard)$/.test(word)) continue;
+            let at=-1;
+            for (let i=0;i<20;i++) {
+              at=lower.indexOf(word,at+1);
+              if (at<0) break;
+              const end=at+word.length;
+              const left=lines.slice(Math.max(0,at-50),at).split('\n').pop()!;
+              const right=lines.slice(end,end+50).split('\n')[0];
+              const close=lower.slice(Math.max(0,at-45),end+55);
+              const distinct=words.filter(w=>w!==word && close.includes(w)).length;
+              const label=!left && !right ? 6 : left.length+right.length<24 ? 2 : 0;
+              // A number in the same sentence is a stronger lead than an
+              // incidental identifier in a code example. Keep explicit focus literal.
+              const numeric=/\d[\d,.]*\s*$/.test(left) || /^\s*[:：]?\s*\d/.test(right);
+              const code=/\w_\w|[a-z]\w*\s*=\s*[\w'"]|=>|[.]\w+\(/i.test(bodyText.slice(Math.max(0,at-45),end+55));
+              const score=label+distinct*4+Number(/\d/.test(close))+Number(close.indexOf(word)!==close.lastIndexOf(word))
+                +Number(numeric)*3-Number(code)*5;
+              hits.push({at,size:word.length,score});
+            }
+          }
+          hits.sort((a,b)=>b.score-a.score || a.at-b.at);
+        } else {
+          let at=-1;
+          for (let i=0;i<16;i++) {
+            at=lower.indexOf(query,at+1);
+            if (at<0) break;
+            hits.push({at,size:query.length,score:0});
+          }
+        }
         let added = 0;
-        for (let i = 0; i < 16 && matches.length < 6; i++) {
-          at = lower.indexOf(query, at + 1);
-          if (at < 0) break;
+        for (const {at,size} of hits) {
+          if (matches.length>=6) break;
           if (offsets.some(pos => Math.abs(pos - at) < 100)) continue;
-          const local = bodyText.slice(Math.max(0,at-30),at+query.length+60);
+          const local = bodyText.slice(Math.max(0,at-30),at+size+60);
           if (snippet.includes(local) || matches.some(piece=>piece.includes(local))) continue;
-          const piece = bodyText.slice(Math.max(0,at-95), at+query.length+135);
+          const piece = bodyText.slice(Math.max(0,at-95), at+size+135);
           if (!added || /\d/.test(local)) {
+            if (factsOnly && added && terms.length>1) {
+              secondary.push({at,piece});
+              break;
+            }
             matches.push(piece);
             offsets.push(at);
             if (++added === 2 || query.length < 4) break;
           }
         }
       }
+      // Spend one slot per requested field before adding a second hit.
+      for (const {at,piece} of secondary) {
+        if (matches.length>=6) break;
+        if (offsets.some(pos=>Math.abs(pos-at)<100)) continue;
+        matches.push(piece);
+        offsets.push(at);
+      }
+      // Coalesce only intersecting spans of this observation. Similar wording
+      // in different sections is not evidence that the two conditions agree.
+      excerptChars = matches.reduce((sum,piece)=>sum+piece.length,0);
+      if (matches.length>1) {
+        const spans = matches.slice(0,matchesOnly?3:6).map((piece,rank)=>{
+          const start=Math.max(0,offsets[rank]-95);
+          return {start,end:start+piece.length,rank};
+        }).sort((a,b)=>a.start-b.start);
+        const merged:typeof spans=[];
+        for (const span of spans) {
+          const last=merged.at(-1);
+          if (!last || span.start>=last.end) merged.push(span);
+          else {
+            last.end=Math.max(last.end,span.end);
+            last.rank=Math.min(last.rank,span.rank);
+          }
+        }
+        matches.length=0;
+        for (const {start,end} of merged.sort((a,b)=>a.rank-b.rank)) matches.push(bodyText.slice(start,end));
+      }
     }
+    if (matchesOnly) return matches.length ? {partial:true, matches:matches.slice(0,3)} : undefined;
     // Share space between the lead and the evidence already returned separately.
     // Do not cut a row to save a few bytes. Never remove a requested phrase from the lead.
     const linkChars = links.reduce((n,l)=>n+l.title.length+(l.href?.length||0)+(l.context?.length||0),0);
-    const evidenceChars = linkChars + matches.join("").length;
+    const evidenceChars = linkChars + excerptChars;
     const target = Math.max(1400, 3200-evidenceChars);
     let lead = excerpt;
     if (!passage && excerpt.length > target + 150) {
@@ -275,5 +347,5 @@ export async function navigationPreview(page: Page, result: {
       ...(disclosures.length ? {disclosures} : {}),
       ...(searchOpener ? {searchOpener} : {}),
     };
-  }, {expected:url, fieldsOnly, factsOnly, terms:Array.isArray(focus) ? focus.slice(0,6).filter(t=>typeof t==="string" && t.length<=80) : []}).catch(() => undefined);
+  }, {expected:url, fieldsOnly, factsOnly, matchesOnly, terms:Array.isArray(focus) ? focus.slice(0,factsOnly?16:6).filter(t=>typeof t==="string" && t.length<=80) : []}).catch(() => undefined);
 }

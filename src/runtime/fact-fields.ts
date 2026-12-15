@@ -68,10 +68,12 @@ export function fieldPlan(want:string[]) {
     }
     if (['width','height','depth','length','weight','dimensions','material','product number','sku','model number'].includes(kind))
       panels.push('specifications','product details','product specifications','상세 정보','제품 정보','제품 사양');
-    if (['width','height','depth','length'].includes(kind)) {
+    if (['width','height','depth','length'].some(k=>kind===k || nearby.includes(k))) {
       panels.push('dimensions','measurements','치수','크기');
       nearby.push('dimensions','measurements','치수','크기');
     }
+    if (/\bpack(?:age|aging|aged)\b|포장|패키지/i.test(field))
+      panels.push('packaging','package dimensions','포장','패키지');
     if (kind==='shipping cost') panels.push('shipping','delivery','shipping & returns','배송','배송 안내');
     if (kind==='price') nearby.push('list price','regular price','sale price','member price','original price','정가','할인가','회원가');
     if (/(?:^|\s)(?:price|prices|pricing|fee|fees|cost|rates?|admission)(?:$|\s)|요금|가격|입장료/i.test(field))

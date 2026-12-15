@@ -27,6 +27,8 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
   const controls=plan.map(()=>[]);
   const choices=[];
   const rowHits=[];
+  const inactive=new Set();
+  const activeTabs=new Set();
   const insert=(map,k,data)=>{if(!map.has(k)) map.set(k,[]);map.get(k).push(data)};
   plan.forEach(({labels,nearby,panels:extra,expandable},i)=>{
     for (const part of plan[i].field.split(/[\s/&]+/)) {
@@ -66,12 +68,17 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
     return {context:(nearby && nearby.length<70?nearby:read(heading)).slice(0,100)||undefined,card};
   };
   const cards=new Set();
-  const add=(el,label,value,via,context,weak=false)=>{
-    const entries=index.get(norm(label));
+  const add=(el,label,value,via,context,weak=false,entries=index.get(norm(label)))=>{
     if (!entries || !allowed(el)) return;
     const text=clean(value);
     const {context:heading,card}=contextFor(el);
     for (const {i,exact} of entries) {
+      // Matching a single word in a plan or product header must not fill
+      // every metric with the first few unrelated cells in that column.
+      if (via==='column' && !exact && plan[i].field.includes(' ')) {
+        const header=norm(label), row=norm(context||'');
+        if (!tokens[i].some(t=>t.length>=2 && !header.includes(t) && row.includes(t))) continue;
+      }
       if (exact && el.closest('[aria-busy=true]')) {pending.add(i);continue}
       if (!text || /^(?:loading(?:[.… ]*)|please wait|잠시만|로딩 중|불러오는 중)[.… ]*$/i.test(text)) {
         if (exact) pending.add(i);
@@ -83,7 +90,7 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
         context:(context||heading)?.slice(0,110),weak:weak||!exact||text.length>220||undefined};
       const list=evidence[i];
       if (list.some(r=>r.text===sample.text && (r.label===sample.label || via==='mention') && r.context===sample.context && r.weak===sample.weak)) continue;
-      if (list.length<5) list.push(sample);
+      if (list.length<(via==='row' && sample.context?8:5)) list.push(sample);
       else list[0].overflow=true;
     }
   };
@@ -97,6 +104,20 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
     if (!label || label.length>80 || /[{}]/.test(label)) continue;
     const direct=panels.get(norm(label));
     const ids=new Set(direct || label.split(/\s+/).flatMap(w=>w.length>=5?panels.get(norm(w))||[]:[]));
+    // "Model B weight" can only be evaluated after changing to Model B.
+    // Do not offer the current tab's weight as evidence about an inactive one.
+    if (c.matches('[role=tab][aria-selected=false]') && norm(label).length>=2) {
+      const prefix=label.normalize('NFKC').toLowerCase()+' ';
+      plan.forEach(({field},i)=>{
+        if (clean(field).normalize('NFKC').toLowerCase().startsWith(prefix)) {
+          ids.add(i);
+          inactive.add(i);
+          const group=c.closest('[role=tablist]');
+          const selected=group?.querySelectorAll('[role=tab][aria-selected=true]');
+          if (selected?.length===1 && allowed(selected[0])) activeTabs.add(read(selected[0]));
+        }
+      });
+    }
     if (!ids.size) continue;
     if (c.matches('[role=tab],button,[role=button]') && !c.hasAttribute('aria-labelledby') &&
         !c.matches('a[href],input,[type=submit]') && norm(c.innerText)===norm(label)) {
@@ -124,13 +145,47 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
   const keyed=plan.map(({field})=>norm(field));
   const numbers=new Set(tokens.flatMap(ts=>ts.filter(s=>/^\d+(?:\.\d+)*$/.test(s))));
   const names=new Map(keyed.flatMap((key,i)=>key.length>=4 && /\p{L}/u.test(key)?[[key,i]]:[]));
+  // Peel whole, visible column labels from either end of a request. The
+  // remaining name must match an entire cell, including multi-word names.
+  const qualifiedNames=cols=>{
+    const matches=new Map();
+    const headers=new Set(cols.map(norm).filter(Boolean));
+    for (const [i,ts] of tokens.entries()) {
+      for (const reverse of [false,true]) {
+        const parts=reverse?[...ts].reverse():ts;
+        let column='';
+        for (let j=parts.length-1;j>0;j--) {
+          column=reverse?column+parts[j]:parts[j]+column;
+          if (!headers.has(column)) continue;
+          const key=(reverse?ts.slice(ts.length-j):ts.slice(0,j)).join('');
+          if (key.length>=2 && /\p{L}/u.test(key) && !headers.has(key)) insert(matches,key,i);
+          column='';
+        }
+      }
+    }
+    return matches;
+  };
+  const rowLimit=Math.min(8,Math.max(4,Math.ceil(plan.length/2)));
+  // Recurring two-column tables can have identical row names under
+  // different parent sections. Keep both levels attached to each excerpt.
+  const tableSection=table=>{
+    const parts=[];
+    for(let s=table.closest('section,[role=region]');s && parts.length<2 && s!==root;
+        s=s.parentElement?.closest('section,[role=region]')) {
+      const h=s.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role=heading])');
+      const title=read(h).replace(/[\uE000-\uF8FF]+$/u,'').trim();
+      if (title && !parts.includes(title)) parts.unshift(title.slice(0,52));
+    }
+    return parts.join(' · ');
+  };
   for (const table of root.querySelectorAll('table,[role=table],[role=grid]')) {
     if (!allowed(table)) continue;
     const rows=[...table.querySelectorAll('tr,[role=row]')].filter(r=>r.closest('table,[role=table],[role=grid]')===table);
     let cols=[], complex=false;
     const caption=read(table.querySelector('caption')).slice(0,100);
+    let section;
     const hits=[];
-    let metricColumns=false;
+    let metricColumns=false, qualified;
     for (const row of rows) {
       if (++examined>2500) {cutoff=true;break}
       if (!allowed(row)) continue;
@@ -144,6 +199,17 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
         cols=vals;
         for(const label of cols) qualify(label);
         metricColumns=cols.some(h=>index.has(norm(h)));
+        if (!complex && cols.length<=12) {
+          // Use a short, separately rendered header for matching when
+          // buttons and prices share a cell. Preserve the full source label.
+          const simple=cells.map((c,i)=>{
+            if (!c.querySelector('button,a[href],[role=button]')) return cols[i];
+            const first=clean(c.innerText.split('\n')[0]);
+            return first && first.length<=40 && cols[i].startsWith(first+' ')?first:cols[i];
+          });
+          const unique=simple.map((v,i)=>simple.filter(s=>norm(s)===norm(v)).length===1?v:cols[i]);
+          qualified=qualifiedNames(unique);
+        }
         continue;
       }
       if (cols.length && !complex && cols.length===vals.length) {
@@ -162,10 +228,19 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
             }
           }
           const literal=match>=0;
-          if (match<0 && (metricColumns || (numbers.has(key)&&numbers.size>=2)))
+          const fields=new Set();
+          if (qualified?.size) for (const [j,v] of vals.entries()) {
+            const first=j===0 && cells[j].querySelector('button,[role=button]') ?
+              clean(cells[j].innerText.split('\n')[0]) : '';
+            // A help control can repeat the metric in the row header.
+            const label=first && v.startsWith(first+' ') && v.endsWith(' '+first)?first:v;
+            for (const i of qualified.get(norm(label))||[]) fields.add(plan[i].field);
+          }
+          if (!fields.size && match<0 && (metricColumns || (numbers.has(key)&&numbers.size>=2)))
             match=tokens.findIndex(ts=>ts.includes(key) && (key.length>=2 || /^\d$/.test(key)));
-          if (match>=0) {
-            hits.push({field:plan[match].field,headers:cols,values:vals,caption:caption||undefined,literal});
+          if (match>=0 || fields.size) {
+            const field=match>=0?plan[match].field:fields.values().next().value;
+            hits.push({field,also:[...fields].filter(f=>f!==field),headers:cols,values:vals,caption:caption||undefined,literal:literal||fields.size>0});
           }
         }
         if (metricColumns) for(let i=0;i<cols.length;i++) {
@@ -175,7 +250,20 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
       }
       if (!complex && cells.length===2) {
         qualify(vals[0]);
-        add(row,vals[0],vals[1],'row',caption||undefined);
+        const key=norm(vals[0]);
+        let entries=index.get(key);
+        // A short all-caps metric is informative as a complete row label,
+        // even when it would be too broad for a page-wide substring search.
+        if (/^[A-Z][A-Z0-9]{1,4}$/.test(vals[0])) {
+          const extra=[];
+          for (const [i,ts] of tokens.entries())
+            if (ts.length>1 && ts.includes(key) && !entries?.some(e=>e.i===i)) extra.push({i,exact:false});
+          if (extra.length) entries=[...(entries||[]),...extra];
+        }
+        if (entries) {
+          section??=caption||tableSection(table);
+          add(row,vals[0],vals[1],'row',section||undefined,false,entries);
+        }
         const nested=vals[1].split(/[:：]/,1)[0];
         if (nested!==vals[1] && nested.length<55 && index.has(norm(nested)))
           add(row,nested,vals[1].slice(nested.length+1),'line',vals[0],true);
@@ -185,9 +273,9 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
         add(row,vals[0],rest.join(' | '),'row',caption||undefined,true);
       }
     }
-    if (!complex && !cutoff && rowHits.length<4) {
+    if (!complex && !cutoff && rowHits.length<rowLimit) {
       const named=new Set(hits.filter(h=>h.literal).map(h=>h.field));
-      rowHits.push(...hits.filter(h=>h.literal || !named.has(h.field)).slice(0,4-rowHits.length));
+      rowHits.push(...hits.filter(h=>h.literal || !named.has(h.field)).slice(0,rowLimit-rowHits.length));
     }
     if (cutoff) break;
   }
@@ -313,5 +401,7 @@ export const FACT_SCAN = String.raw`({plan,url,expand}) => {
   const heading=read(root.querySelector('h1')).slice(0,120);
   const busy=root.matches('[aria-busy=true]') || (!heading &&
     [...root.querySelectorAll('[aria-busy=true],[role=progressbar],[class*=skeleton]')].slice(0,50).some(allowed));
-  return {evidence,controls,choices,rowHits,pending:[...pending],busy,cutoff,heading,manyCards:cards.size>1};
+  const activeTab=activeTabs.size===1 ? [...activeTabs][0] : '';
+  return {evidence,controls,choices,rowHits,inactive:[...inactive],pending:[...pending],busy,cutoff,heading,manyCards:cards.size>1,
+    ...(activeTab && activeTab.length<=80 ? {activeTab} : {})};
 }`;

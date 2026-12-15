@@ -78,6 +78,213 @@ async function world(t) {
 }
 const rows = (r) => r.tsv.split('\n');
 
+test('lookup delivers evidence in one call without replacing or closing an interactive tab',async t=>{
+  const {call}=await world(t);
+  const rpc=(method,args)=>call(method,{...args,owner:'lookup-test'});
+  const run=(name,args={})=>runTool(name,args,rpc);
+  const {sessionId}=await run('session_open',{url:'https://site.test/grid'});
+  const table=await run('lookup',{url:'https://site.test/tables',rowTerms:['Owner 51','Owner 90']});
+  assert.equal(table.closed,true);
+  assert.equal(table.table.returned,2);
+  assert.equal(table.preview,undefined);
+  assert.match(table.table.tsv,/Owner 90/);
+  const simple=await run('lookup',{url:'https://site.test/empty',want:['Title']});
+  assert.equal(simple.closed,true);
+  assert.match(simple.preview.text,/site/);
+  assert.equal((await run('session_list')).length,1);
+  assert.match((await run('read_table',{sessionId})).tsv,/114.88B/);
+});
+
+test('lookup follows nested disclosures once, retaining separate evidence and the primary tab',async t=>{
+  const {tool,call,current}=await world(t);
+  const primary=await tool('session_open',{url:'https://site.test/grid'});
+  const url='https://site.test/measure';
+  const context=current().context();
+  const clicks=[];
+  await context.exposeFunction('clicked',s=>clicks.push(s));
+  await context.route(url,r=>r.fulfill({contentType:'text/html',body:`<main>
+    <h1>Instrument</h1>
+    <button role="tab" aria-controls="size" aria-selected="false">Measurements</button>
+    <section id="size" hidden><dl><dt>Width</dt><dd>20 cm</dd></dl>
+      <button aria-controls="parcel" aria-expanded="false">Packaging</button>
+      <div id="parcel" hidden>Length: 44 cm, weight: 23 kg</div>
+    </section>
+    <script>for (const b of document.querySelectorAll('button')) b.addEventListener('click',()=>{
+      clicked(b.innerText);
+      b.setAttribute(b.hasAttribute('role')?'aria-selected':'aria-expanded','true');
+      document.getElementById(b.getAttribute('aria-controls')).hidden=false;
+    })</script></main>`}));
+  const want=['width','package length'];
+  const manual=await tool('lookup',{url,want,auto:false});
+  assert.equal(manual.closed,false);
+  assert.deepEqual(clicks,[]);
+  await tool('session_close',{sessionId:manual.sessionId});
+  const methods=[];
+  const read=await runTool('lookup',{url,want,rowTerms:['Width']},(m,a)=>{methods.push(m);return call(m,a)});
+  assert.deepEqual(clicks,['Measurements','Packaging'],JSON.stringify(read));
+  assert.deepEqual(read.panels.map(p=>p.name),clicks);
+  assert.equal(read.panels[0].found[0].value,'20 cm');
+  assert.match(read.panels[1].text,/44 cm/);
+  assert.equal(read.closed,true);
+  assert.equal(read.facts.next,undefined);
+  assert.equal(methods.filter(m=>m==='page.resolveFields').length,1);
+  assert.deepEqual((await tool('session_list',{})).map(s=>s.sessionId||s.id),[primary.sessionId]);
+});
+
+test('lookup reads requested variants once, without reversing to the original tab',async t=>{
+  const {tool,current}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const url='https://site.test/compare';
+  await current().context().route(url,r=>r.fulfill({contentType:'text/html',body:`<main>
+    <h1>Equipment</h1><div role="tablist">
+    <button role="tab" aria-selected="true">Model A</button>
+    <button role="tab" aria-selected="false">Model B</button>
+    <button role="tab" aria-selected="false">Model C</button></div>
+    <p>Focal distance is 30 mm.</p>
+    <script>const buttons=[...document.querySelectorAll('button')];
+    buttons.forEach((b,i)=>b.addEventListener('click',()=>{
+      buttons.forEach(x=>x.setAttribute('aria-selected',String(x===b)));
+      document.querySelector('p').textContent='Focal distance is '+(30+i*20)+' mm.';
+    }))</script></main>`}));
+  const read=await tool('lookup',{url,want:['Model A focal distance','Model B focal distance','Model C focal distance']});
+  assert.deepEqual(read.panels?.map(p=>p.name),['Model B','Model C'],JSON.stringify(read));
+  assert.equal(read.facts.activeTab,'Model A');
+  assert.match(read.preview.text,/30 mm/);
+  assert.match(JSON.stringify(read.panels[0]),/50 mm/);
+  assert.match(JSON.stringify(read.panels[1]),/70 mm/);
+  assert.equal(read.closed,true);
+});
+
+test('lookup rejects form controls, action labels, duplicate targets and unverified effects',async t=>{
+  const {tool,current,call}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const url='https://site.test/untrusted';
+  const context=current().context();
+  const clicks=[];
+  await context.exposeFunction('clicked',s=>clicks.push(s));
+  let html;
+  await context.route(url,r=>r.fulfill({contentType:'text/html',body:`<main><h1>Info</h1>${html}
+    <section id="pane" hidden>Private</section>
+    <script>document.addEventListener('click',e=>clicked(e.target.innerText))</script></main>`}));
+  const b='<button type="button" role="tab" aria-controls="pane" aria-selected="false">Model B</button>';
+  for (const markup of ['<form>'+b+'</form>',b.replace('Model B','Delete account'),b+b,b.replace('button type','button onclick="return true" type')]) {
+    html=markup;
+    const read=await tool('lookup',{url,want:['Model B weight','Delete account weight']});
+    assert.deepEqual(clicks,[]);
+    if (!read.closed) await tool('session_close',{sessionId:read.sessionId});
+  }
+  html=b;
+  const stale=await runTool('lookup',{url,want:['Model B weight']},async (method,args)=>{
+    if (method==='page.resolveFields') await context.pages().find(p=>p.url()===url).reload();
+    return call(method,args);
+  });
+  assert.equal(stale.stop.reason,'document_changed');
+  assert.deepEqual(clicks,[]);
+  await tool('session_close',{sessionId:stale.sessionId});
+  const read=await tool('lookup',{url,want:['Model B weight']});
+  assert.deepEqual(clicks,['Model B'],JSON.stringify(read));
+  assert.equal(read.closed,false);
+  assert.equal(read.stop.reason,'panel_unverified');
+  assert.equal(read.facts.next,undefined);
+  assert.doesNotMatch(JSON.stringify(read),/Private/);
+});
+
+test('lookup keeps a verified disclosure for a follow-up and the click includes the newly visible value',async t=>{
+  const {call,current}=await world(t);
+  const rpc=(method,args)=>call(method,{...args,owner:'continuation-test'});
+  const run=(name,args={})=>runTool(name,args,rpc);
+  const primary=await run('session_open',{url:'https://site.test/grid'});
+  const url='https://site.test/compare-targets';
+  let loads=0;
+  await current().context().route(url,r=>{
+    loads++;
+    return r.fulfill({contentType:'text/html',body:`<main>
+      <button role="tab" aria-selected="false" onclick="this.setAttribute('aria-selected','true');document.querySelector('article').hidden=false">Series B</button>
+      <p>${'Unrelated. '.repeat(360)}</p>
+      <article hidden>Focal distance is 135 mm and depends on lens.</article></main>`});
+  });
+  for (const extra of [{},{rowTerms:['Series B']}]) {
+    const initial=await run('lookup',{url,want:['Series B focal distance'],...extra});
+    assert.equal(initial.closed,false);
+    assert.notEqual(initial.sessionId,primary.sessionId);
+    assert.equal(initial.facts.next.locator.name,'Series B');
+    assert.doesNotMatch(JSON.stringify(initial),/135 mm/);
+    const {sessionId}=initial;
+    const {locator,want}=initial.facts.next;
+    const next=await run('click',{sessionId,locator,want});
+    assert.equal(next.ok,true);
+    assert.match(JSON.stringify(next.preview?.matches),/Focal distance is 135 mm/);
+    assert.ok(JSON.stringify(next.preview).length<900);
+    await run('session_close',{sessionId});
+  }
+  assert.equal(loads,2);
+  assert.equal((await run('session_list')).length,1);
+});
+
+test('lookup preserves adjacent metadata in layout tables and falls back to visible lists',async t=>{
+  const {tool,current}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const context=current().context();
+  const url='https://site.test/list-layout';
+  await context.route(url,r=>r.fulfill({contentType:'text/html',body:'<table>'+
+    Array.from({length:15},(_,i)=>'<tr><td>'+(i+1)+'.</td><td>Item '+i+'</td></tr>'+
+      '<tr><td colspan="2">'+(12+i)+' votes <span hidden>secret</span></td></tr>').join('')+'</table>'}));
+  const response=await tool('lookup',{url,want:['rank','name','votes'],rowTerms:['1.','2.','3.','4.','5.']});
+  assert.equal(response.closed,true);
+  assert.match(response.preview.text,/Item 0\s+12 votes/);
+  assert.match(response.preview.text,/Item 4\s+16 votes/);
+  assert.doesNotMatch(response.preview.text,/secret/);
+  const flat=await tool('lookup',{url:'https://site.test/empty',rowTerms:['missing']});
+  assert.equal(flat.table.found,false);
+  assert.match(flat.preview.text,/site/);
+  assert.equal(flat.closed,true);
+});
+
+test('browse opens and compares rows or switches a panel and reads both states in one client call',async t=>{
+  const {call,current}=await world(t);
+  let id=0;
+  const handle=createMcpHandler(call);
+  const browse=async args=>{
+    const reply=await handle({jsonrpc:'2.0',id:++id,method:'tools/call',params:{name:'browse',arguments:args}});
+    assert.equal(reply.error,undefined,JSON.stringify(reply.error));
+    return JSON.parse(reply.result.content[0].text);
+  };
+  const r=await browse({url:'https://site.test/tables',steps:[
+    {op:'read_table',rowTerms:['Owner 28','Owner 87'],columns:['Owner','Value']},
+  ]});
+  assert.equal(r.ok,true,JSON.stringify(r));
+  assert.equal(r.results[0].returned,2);
+  assert.match(r.results[0].tsv,/Owner 28.*700,000/);
+  assert.match(r.results[0].tsv,/Owner 87.*2,175,000/);
+  assert.equal(id,1);
+  const page=current(),sessionId=r.sessionId;
+  await page.setContent(`<main>
+    <button aria-expanded="false" aria-controls="specs" onclick="this.setAttribute('aria-expanded','true');document.getElementById('specs').innerText='Large display, 1.5 kg';">Details</button>
+    <p id="specs">Small display, 1.2 kg</p>
+    <button onclick="document.title='sent'">Send email</button></main>`);
+  const read={op:'read_text',queries:['display','kg']};
+  const compared=await browse({sessionId,steps:[
+    read,{op:'click',locator:{role:'button',name:'Details',exact:true}},
+    {op:'wait_for',text:'Large display'},read,
+  ]});
+  assert.equal(id,2);
+  assert.equal(compared.ok,true,JSON.stringify(compared));
+  assert.match(compared.results[0].matches.join(' '),/Small display, 1.2 kg/);
+  assert.match(compared.results[3].matches.join(' '),/Large display, 1.5 kg/);
+  assert.equal(compared.results[1].preview,undefined);
+  const stopped=await browse({sessionId,steps:[
+    {op:'run_script',source:'document.querySelector("p").innerText'},
+    {op:'click',locator:{text:'Send email',exact:true}},read,
+  ]});
+  assert.equal(stopped.confirmationRequired,true,JSON.stringify(stopped));
+  assert.equal(stopped.results[0].value,'Large display, 1.5 kg');
+  assert.equal(stopped.stoppedAt,2);
+  assert.notEqual(await page.title(),'sent');
+  const script=await browse({sessionId,steps:[{op:'run_script',source:'document.querySelector("button").click()'},read]});
+  assert.equal(script.reason,'not_read_only');
+  assert.equal(script.results.length,0);
+});
+
 test('want combines scoped evidence with navigation and reports what was expanded',async t=>{
   const {tool,current}=await world(t);
   const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
@@ -176,6 +383,189 @@ test('want treats qualifiers as clues, deduplicates the same source and suggests
   assert.equal(facts.check[3].reason,'related_only');
   assert.equal(facts.next.locator.name,'Group pricing');
   assert.equal(facts.otherPanel.locator.name,'Visitor information');
+});
+
+test('multiword requests prefer an isolated label and its values to a longer word in navigation',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current(),url='https://site.test/long-directory';
+  await page.route(url,r=>r.fulfill({contentType:'text/html',body:`<main><h1>Collection</h1>
+    <h2><a href="/a">Collection navigation</a></h2><h2><a href="/b">Collection news</a></h2>
+    <h2><a href="/c">Collection members</a></h2>
+    <p>${'Collection description and notices. '.repeat(110)}</p>
+    <h3>Access</h3><p>Readers and curators only</p>
+    <p>${'Background. '.repeat(110)}</p><h3>Revisions</h3><p>3.7.8 Latest</p>
+    <p hidden>Access for guests</p></main>`}));
+  const {preview}=await tool('navigate',{sessionId,url,want:['collection access','latest published revision number']});
+  assert.match(preview.matches.join(' '),/Readers and curators only/);
+  assert.match(preview.matches.join(' '),/3.7.8 Latest/);
+  assert.doesNotMatch(JSON.stringify(preview),/Access for guests/);
+  assert.ok(preview.matches.length<=6);
+  const exact=await tool('navigate',{sessionId,url,focus:['collection access']});
+  assert.equal(exact.preview.matches,undefined);
+});
+
+test('lookup reads parsed tables ahead of a deferred script only with sufficient stable evidence',async t=>{
+  const {tool,current}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const context=current().context();
+  const article='<h1>Air measurements</h1><p>'+'Reference measurements for the current design. '.repeat(9)+'</p>';
+  const table='<table><tr><td>Width</td><td>11 cm</td></tr><tr><td>Height</td><td>21 cm</td></tr></table>';
+  const want=['Width','Height'];
+  let unblock;
+  const hold=new Promise(resolve=>{unblock=resolve});
+  t.after(()=>unblock());
+  await context.route('https://site.test/delay/**',async r=>{
+    const path=new URL(r.request().url()).pathname,kind=path.split('/')[2];
+    if (path.endsWith('.js')) {
+      if (kind==='static') await hold;
+      else await new Promise(resolve=>setTimeout(resolve,650));
+      return r.fulfill({contentType:'text/javascript',body:
+        'document.querySelector("main").removeAttribute("aria-busy");document.querySelector("td+td").textContent="99 cm";'+
+        'document.querySelector("table").insertAdjacentHTML("beforeend","<tr><td>Depth</td><td>47 cm</td></tr>")'}).catch(()=>{});
+    }
+    const body='<title>Reference</title><script defer src="'+path+'/slow.js"></script><main '+
+      (kind==='busy'?'aria-busy="true"':'')+'><article>'+article+table+'</article></main>';
+    return r.fulfill({contentType:'text/html',body});
+  });
+  const url='https://site.test/delay/';
+  const timer=setTimeout(unblock,5000);
+  const first=await tool('lookup',{url:url+'static',want});
+  clearTimeout(timer);
+  unblock();
+  assert.equal(first.earlyRead,true,JSON.stringify(first));
+  assert.equal(first.closed,true);
+  assert.equal(first.facts.found[0].value,'11 cm');
+  const updated=await tool('lookup',{url:url+'busy',want});
+  assert.equal(updated.earlyRead,undefined);
+  assert.equal(updated.facts.found[0].value,'99 cm');
+  const incomplete=await tool('lookup',{url:url+'incomplete',want:['Width','Depth']});
+  assert.equal(incomplete.earlyRead,undefined);
+  assert.equal(incomplete.facts.found[1].value,'47 cm');
+  const interactive=await tool('session_open',{url:url+'interactive',want,additional:true});
+  assert.equal(interactive.earlyRead,undefined);
+  assert.equal(interactive.facts.found[0].value,'99 cm');
+});
+
+test('lookup keeps repeated short metrics with the right parent and child headings',async t=>{
+  const {tool,current}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const url='https://site.test/device-matrix';
+  const labels=['Indoor minimum','Outdoor minimum','Indoor recommended','Outdoor recommended'];
+  const groups=['Receiver','Transmitter'];
+  const body=groups.map((group,k)=>`<section><h2>${group}</h2>${labels.map((label,i)=>`
+    <section><h3>${label}</h3><table>
+      <tr><td>CPU</td><td>Ignored here</td></tr>
+      <tr><td>RAM</td><td>Light: ${k*10+i} GB Full: ${k*10+i+1} GB</td></tr>
+      <tr><td>Storage</td><td>${k*10+i+100} GB${i===0?' including download cache of 2 GB':''}</td></tr>
+    </table></section>`).join('')}</section>`).join('');
+  await current().context().route(url,r=>r.fulfill({contentType:'text/html',body:'<main>'+body+'</main>'}));
+  const want=groups.flatMap(g=>['minimum','recommended'].flatMap(t=>['Light','Full'].map(v=>g+' '+t+' RAM '+v)));
+  const result=await tool('lookup',{url,want:[...want,'Indoor Receiver minimum storage','Recommended storage','Download cache']});
+  assert.deepEqual(result.facts.check.at(-1),{field:'Download cache',reason:'mentioned_in_comparison',column:'Storage'});
+  assert.deepEqual(result.facts.missing,[]);
+  assert.deepEqual(result.facts.found,[]);
+  assert.deepEqual(result.facts.comparison?.columns,['Section','RAM','Storage'],JSON.stringify(result.facts));
+  const {rows}=result.facts.comparison;
+  assert.equal(rows.length,8);
+  assert.deepEqual(rows[6],['Transmitter · Indoor recommended','Light: 12 GB Full: 13 GB','112 GB']);
+  assert.doesNotMatch(JSON.stringify(result.facts),/Ignored here/);
+});
+
+test('lookup accepts a wide comparison and skips unrelated rows under decorated headers',async t=>{
+  const {tool,current}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const url='https://site.test/tiers';
+  const labels=['Bandwidth','Cached bandwidth','Users','Editors','Projects','Retention','Support'];
+  const want=labels.flatMap(label=>['Basic '+label,'Team '+label]);
+  await current().context().route(url,r=>r.fulfill({contentType:'text/html',body:`<main>
+    <table><caption>Plans</caption>
+    <tr><th>Plan</th><th><h3>Basic</h3>$0<button>Start</button></th>
+      <th><h3>Team</h3>$30<button>Start</button></th></tr>
+    <tr><td>Databases</td><td>UNRELATED</td><td>IGNORE</td></tr>
+    ${labels.map((l,i)=>'<tr><td><div>'+l+'</div><button>About '+l+'</button></td><td>'+(i+1)+' units</td><td>'+(100+i)+' units</td></tr>').join('')}
+    </table></main>`}));
+  const result=await tool('lookup',{url,want});
+  assert.equal(result.closed,true);
+  assert.equal(result.facts.check.length,14);
+  assert.deepEqual(result.facts.missing,[]);
+  for (const [i,label] of labels.entries()) {
+    const [first,second]=result.facts.check.slice(2*i,2*i+2);
+    assert.equal(first.reason,'matching_row',JSON.stringify(first));
+    assert.equal(second.sameEvidenceAs,'Basic '+label);
+    assert.ok(first.evidence[0].text.includes((100+i)+' units'));
+  }
+  assert.doesNotMatch(JSON.stringify(result.facts),/UNRELATED|IGNORE/);
+  const weak=await tool('lookup',{url,want:['Basic renewal','Team surcharge']});
+  assert.notEqual(weak.ok,false);
+  assert.equal(weak.facts,undefined);
+});
+
+test('lookup budgets excerpts across fields and favors numbers in prose over code identifiers',async t=>{
+  const {tool,current}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const url='https://site.test/manual';
+  const gap='<p>'+'Unrelated sentences. '.repeat(160)+'</p>';
+  const body='<main><h1>Manual</h1>'+gap+
+    '<pre>model_output = encoder.encode(input_text, limit=15)</pre>'+gap+
+    '<p>Results are mapped to a 768 dimensional vector for retrieval.</p>'+gap+
+    '<p>By default, input text longer than 512 units is truncated.</p>'+gap+
+    '<p>Report date 2021</p>'+gap+'<p>Report date 2022</p>'+gap+
+    '<p>Catalogue of the Final edition 2026.</p></main>';
+  await current().context().route(url,r=>r.fulfill({contentType:'text/html',body}));
+  const result=await tool('lookup',{url,want:['Output dimension','Input text truncation','Report date',
+    'Unknown four','Unknown five','Unknown six','Final edition']});
+  assert.match(result.preview.matches[0],/768 dimensional/);
+  assert.match(result.preview.matches[1],/512 units/);
+  assert.match(result.preview.matches.join(' '),/Final edition 2026/);
+  assert.ok(result.preview.matches.length<=6);
+  assert.equal(result.closed,true);
+});
+
+test('qualified row questions return the right entities on open and keep their identity after a projection miss',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current(), url='https://site.test/survey';
+  await page.route(url,r=>r.fulfill({contentType:'text/html',body:`<main><table>
+    <tr><th>Rank</th><th>Location</th><th>Count</th><th>Date</th></tr>
+    <tr><td>1</td><td>East</td><td>999</td><td>2018</td></tr>
+    <tr><td>2</td><td>East Port</td><td>103</td><td>2024</td></tr>
+    <tr><td>3</td><td>Plain</td><td>44</td><td>2025</td></tr>
+    </table></main>`}));
+  const {facts}=await tool('navigate',{sessionId,url,
+    want:['East Port count','East Port count date','Plain count','Plain date','count difference']});
+  assert.deepEqual(facts.found,[]);
+  assert.deepEqual(facts.missing,['count difference']);
+  assert.match(facts.check[0].evidence[0].text,/East Port .*Count = 103 .*Date = 2024/);
+  assert.equal(facts.check[1].sameEvidenceAs,'East Port count');
+  assert.match(facts.check[2].evidence[0].text,/Plain .*Count = 44 .*Date = 2025/);
+  assert.equal(facts.check[3].sameEvidenceAs,'Plain count');
+  assert.doesNotMatch(JSON.stringify(facts),/999/);
+  const projection=await tool('read_table',{sessionId,rowTerms:['East Port','Plain'],columns:['Region','Count','Date']});
+  assert.deepEqual(projection.unknownColumns,['Region']);
+  assert.deepEqual(rows(projection),['Location\tCount\tDate','East Port\t103\t2024','Plain\t44\t2025']);
+  const exact=await tool('read_table',{sessionId,rowTerms:['Plain'],columns:['Count']});
+  assert.deepEqual(rows(exact),['Count','44']);
+});
+
+test('qualified requests distinguish inactive variants and return the matching disclosure without clicking it',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current();
+  await page.setContent(`<main><div role="tablist">
+    <button role="tab" aria-selected="true">Model A</button>
+    <button role="tab" aria-selected="false" onclick="window.bad=1">Model B</button>
+    </div><p>Weight: 5 kg</p><p>Display: HD</p></main>`);
+  const {facts}=await tool('read_facts',{sessionId,want:['Model A weight','Model B weight','Model B display']});
+  assert.deepEqual(facts.next,{tool:'click',locator:{role:'tab',name:'Model B',exact:true},want:['Model B weight','Model B display']});
+  assert.deepEqual(facts.found,[]);
+  assert.equal(facts.check[0].evidence[0].text,'5 kg');
+  assert.equal(facts.check[1].evidence,undefined);
+  assert.equal(await page.evaluate(()=>window.bad),undefined);
+  await page.setContent('<button aria-expanded="false">Product details</button><button aria-expanded="false">Measurements</button>');
+  const sizes=await tool('read_facts',{sessionId,want:['assembled width','assembled height','package length']});
+  assert.equal(sizes.facts.next.locator.name,'Measurements');
+  assert.ok(sizes.facts.next.want.includes('assembled width'));
 });
 
 test('want prefers an exact name beyond a rank column, keeps variants separate and respects explicit focus',async t=>{
@@ -315,6 +705,63 @@ test('an opened disclosure returns its own visible evidence, respecting opt-out 
   assert.equal(dates.preview?.text,'September');
 });
 
+test('a linked disclosure still observes a delayed route and a busy panel cannot short-circuit it',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current();
+  for (const linked of [true,false]) {
+    const dest=linked?'/linked':'/busy';
+    await page.setContent(`<${linked?'a href="/linked" role="button"':'button'} aria-controls="body" aria-expanded="false"
+       onclick="event.preventDefault();this.setAttribute('aria-expanded','true');document.getElementById('body').hidden=false;
+         setTimeout(()=>history.pushState(null,'','${dest}'),620)">Details</${linked?'a':'button'}>
+       <section id="body" hidden aria-busy="${!linked}">Loading</section>`);
+    const r=await tool('click',{sessionId,locator:{role:'button',name:'Details',exact:true}});
+    assert.equal(r.effect.urlChanged,true,JSON.stringify(r));
+    assert.equal(r.effect.url,'https://site.test'+dest);
+  }
+});
+
+test('overlapping excerpts share one source span without dropping either end or merging disjoint hits',async t=>{
+  const {tool,current}=await world(t);
+  await tool('session_open',{url:'https://site.test/grid'});
+  const page=current();
+  const body='intro '.repeat(600)+'First clause '+'a'.repeat(85)+' Shared note '+'b'.repeat(42)+' Final clause except Sundays '+'c'.repeat(340)+' Third clause';
+  await page.setContent('<main>'+body+'</main>');
+  const {navigationPreview}=await import('../src/runtime/navigation-preview.ts');
+  const preview=await navigationPreview(page,{url:page.url()},['Third clause','Final clause','First clause']);
+  assert.equal(preview.matches.length,2);
+  assert.match(preview.matches[0],/Third clause/);
+  assert.match(preview.matches[1],/First clause.*Shared note.*Final clause except Sundays/);
+  assert.equal(preview.matches[1].split('Shared note').length,2);
+});
+
+test('distinguish navigation and table filters and retain only the linked visible page count',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current();
+  await page.setContent(`<header><input type="search" placeholder="Find"></header>
+    <main><input type="search" aria-controls="grid" aria-label="Filter">
+    <div role="status">99 other items</div>
+    <table id="grid" aria-describedby="helper status hidden"><thead><tr><th>Item</th><th>Qty</th></tr></thead>
+    <tbody><tr><td>Tea</td><td>8</td></tr><tr><td>Lime</td><td>9</td></tr></tbody></table>
+    <span id="helper">Hint 3</span><div role="status" id="status">1–2 of 7 (filtered from 45)</div>
+    <span role="status" id="hidden" hidden>999 hidden</span></main>`);
+  const {navigationPreview}=await import('../src/runtime/navigation-preview.ts');
+  const preview=await navigationPreview(page,{url:page.url()});
+  assert.deepEqual(preview.fields.map(f=>f.scope),['header/navigation','table']);
+  const read=()=>tool('read_table',{sessionId});
+  const first=await read();
+  assert.equal(first.table.totalRows,2);
+  assert.deepEqual(first.table.status,['1–2 of 7 (filtered from 45)']);
+  assert.match(first.table.rowScope,/rendered rows only/);
+  await page.locator('#status').evaluate(el=>el.hidden=true);
+  assert.equal((await read()).table.status,undefined);
+  await page.locator('#grid').evaluate(el=>el.setAttribute('aria-rowcount','41'));
+  const grid=await read();
+  assert.equal(grid.table.ariaRowCount,41);
+  assert.equal(grid.matchedRows,2);
+});
+
 test('a search opener leads to the newly visible field without exposing values',async t=>{
   const {tool,current}=await world(t);
   const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
@@ -327,6 +774,11 @@ test('a search opener leads to the newly visible field without exposing values',
   assert.equal(initial.searchOpener.name,'Open the search box');
   const opened=await tool('click',{sessionId,locator:initial.searchOpener});
   assert.deepEqual(opened.preview?.fields[0].locator,{placeholder:'Find an object',exact:true});
+  const ref=opened.preview.fields[0].ref;
+  assert.match(ref,/^e\d+$/);
+  assert.equal((await tool('fill',{sessionId,ref,value:'lamp'})).valueMatches,true);
+  await page.evaluate(()=>{const field=document.querySelector('input[placeholder="Find an object"]');field.replaceWith(field.cloneNode(true))});
+  assert.equal((await tool('fill',{sessionId,ref,value:'new'})).reason,'stale_ref');
   assert.doesNotMatch(JSON.stringify(opened.preview),/not-public/);
 });
 
@@ -351,6 +803,62 @@ test('stale controls offer a new observation but never replay the click or follo
   assert.equal(await page.evaluate(()=>!!window.hit),false);
   assert.equal((await tool('click',{sessionId,ref:link})).recovery,undefined);
   assert.equal(page.url(),'https://site.test/grid');
+});
+
+test('fill previews only visible choices for its own field, in the UI language, without selecting one',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current();
+  await page.setContent(`<label>Destination<input role="combobox" aria-controls="choices" aria-expanded="false"
+    oninput="this.setAttribute('aria-expanded','true');document.getElementById('choices').hidden=false"></label>
+    <ul role="listbox" id="choices" hidden><li role="option" onclick="window.pick=1">해안 도시</li>
+    <li role="option" hidden>Hidden</li><li role="option" aria-disabled="true">Unavailable</li>
+    <li role="option">동부 공항</li></ul><ul role="listbox"><li role="option">Unrelated</li></ul>`);
+  const args={sessionId,locator:{label:'Destination'},value:'Coast'};
+  const r=await tool('fill',args);
+  assert.deepEqual(r.preview.options.map(x=>x.name),['해안 도시','동부 공항']);
+  assert.equal(await page.evaluate(()=>window.pick),undefined);
+  assert.equal((await tool('fill',{...args,value:'Coast 2',preview:false})).preview,undefined);
+  const choice=await tool('click',{sessionId,locator:r.preview.options[0]});
+  assert.equal(choice.ok,true);
+  assert.equal(await page.evaluate(()=>window.pick),1);
+  await page.setContent('<input aria-label="Destination" type="password" aria-controls="choices" aria-expanded="true"><div id="choices" role="listbox"><div role="option">Private</div></div>');
+  assert.equal((await tool('fill',args)).preview,undefined);
+});
+
+test('expanded search returns refs to new matching buttons outside a listbox and never clicks them',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current();
+  await page.setContent(`<input type="search" aria-label="Store" aria-expanded="false"
+    oninput="this.setAttribute('aria-expanded','true');document.querySelector('aside').hidden=false">
+    <button>Ocean old</button><aside hidden><button onclick="window.picked=1">Ocean – 25</button>
+    <button>Ocean bonus</button><button disabled>Ocean archive</button><button>Other</button></aside>`);
+  const r=await tool('fill',{sessionId,locator:{label:'Store'},value:'Ocean'});
+  assert.deepEqual(r.preview.choices.map(c=>c.label),['Ocean – 25','Ocean bonus']);
+  assert.equal(await page.evaluate(()=>window.picked),undefined);
+  assert.equal((await tool('click',{sessionId,ref:r.preview.choices[0].ref})).ok,true);
+  assert.equal(await page.evaluate(()=>window.picked),1);
+});
+
+test('an empty table filter suggests only a nearby reveal control and leaves it to the caller',async t=>{
+  const {tool,current}=await world(t);
+  const {sessionId}=await tool('session_open',{url:'https://site.test/grid'});
+  const page=current();
+  const table='<table><tr><th>Region</th><th>Online</th><th>Local</th></tr><tr><td>West</td><td>Yes</td><td>No</td></tr>'+
+    '<tr hidden><td>East</td><td>No</td><td>Yes</td></tr></table>';
+  await page.setContent(table+'<a onclick="document.querySelector(\'tr[hidden]\').hidden=false">See all 12 regions</a>');
+  const r=await tool('read_table',{sessionId,rowTerms:['East']});
+  assert.equal(r.returned,0);
+  assert.deepEqual(r.next,{tool:'click',locator:{text:'See all 12 regions',exact:true},want:['East']});
+  assert.equal(await page.locator('tr[hidden]').count(),1);
+  const {locator,want}=r.next;
+  const answer=await tool('click',{sessionId,locator,want});
+  assert.match(JSON.stringify(answer.facts),/Online = No .*Local = Yes/);
+  for (const unsafe of ['<a href="/away">See all regions</a>','<button>Buy more</button>','<button hidden>Show more</button>','<button>Show more</button><button>See all products</button>']) {
+    await page.setContent(table+unsafe);
+    assert.equal((await tool('read_table',{sessionId,rowTerms:['East']})).next,undefined);
+  }
 });
 
 test('inline search returns unique candidate refs, never a blind submit retry',async t=>{

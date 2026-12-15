@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const inputs = new Set(["page.click","page.fill","page.press","page.select","action.run","batch.run","page.selectDates","page.fillTravel","page.attachFiles"]);
+const inputs = new Set(["page.resolveFields","page.click","page.fill","page.press","page.select","action.run","batch.run","page.selectDates","page.fillTravel","page.attachFiles"]);
 const reads = new Set(["page.snapshot","page.forms","page.list","page.table","page.extract","page.goto"]);
 
 /** Per-tab short-lived evidence only. A fresh observation or a different target releases the guard. */

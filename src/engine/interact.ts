@@ -188,6 +188,7 @@ export function unresolvedResult(target: Exclude<UniqueResolution, { locator: Lo
 
 export interface ActParams {
   preview?: boolean;
+  submit?: boolean;
   frame?: string;
   locator?: LocatorStrategy;
   ref?: string;
@@ -383,8 +384,26 @@ async function actNow<T>(
   }
   if (kind === "extract") { nav.stop(); return { ok: true, value, ...resolved, execution: "completed" }; }
 
-  await settle(page, { quietMs: 300, maxMs: 1500 });
-  if (mayNavigate && page.url() === before.url) {
+  const stable = await settle(page, { quietMs: 300, maxMs: 1500 });
+  // A tab/disclosure with a settled, visible controlled panel has already
+  // delivered its local effect. Keep the delayed route guard for links,
+  // forms, filters, placeholders and actions with no confirmed target.
+  const localPanel = mayNavigate && stable.settled && !expectsPopup && !params.frame &&
+    page.url() === before.url && (before.expanded === false || before.selected === false) &&
+    await target.locator.evaluate((el, prior) => {
+      if (el.closest('a[href],form,[role=link],[form],[aria-busy=true]') ||
+          !el.matches('button,[role=button],[role=tab]') ||
+          !(prior.expanded===false && el.getAttribute('aria-expanded')==='true' ||
+            prior.selected===false && el.matches('[role=tab][aria-selected=true]'))) return false;
+      const id=el.getAttribute('aria-controls')?.trim();
+      if (!id || /\s/.test(id)) return false;
+      const panel=(el.getRootNode() as Document | ShadowRoot).getElementById(id);
+      return panel instanceof HTMLElement && panel.getClientRects().length>0 &&
+        !panel.closest('[inert],[hidden],[aria-hidden=true],[aria-busy=true]') &&
+        !panel.querySelector('[role=progressbar],[aria-busy=true]') &&
+        panel.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) && !!panel.innerText.trim();
+    }, {expanded:before.expanded, selected:before.selected}, {timeout:150}).catch(()=>false);
+  if (mayNavigate && !localPanel && page.url() === before.url) {
     const moved = await page.waitForURL((u) => u.toString() !== before.url, { timeout: 1500, waitUntil: "commit" }).then(() => true).catch(() => false);
     if (moved) await settle(page, { quietMs: 300, maxMs: 1500 });
   }
@@ -447,6 +466,40 @@ async function actNow<T>(
           getComputedStyle(panel).visibility !== "visible" || panel.querySelector('input,textarea,select,[contenteditable]')) return;
       const text = panel.innerText.trim().slice(0,1400);
       if (text) return {partial:true, scope:"opened panel", text};
+    }).catch(()=>undefined);
+  }
+  if (kind === "fill" && params.preview === true && !params.frame && !params.submit && params.value &&
+      !urlChanged && !newSessions.length && effect.pageState.state === "ready" && !effect.blocked &&
+      after.value===params.value && probeAfter?.open.some(n=>/^listbox(?: |$)/.test(n))) {
+    // Do not filter by the typed words. A localized UI may translate the entire
+    // suggestion. Only read options linked to the actual field we just filled.
+    preview=await target.locator.evaluate((el)=>{
+      if (!(el instanceof HTMLInputElement) || !['text','search'].includes(el.type) ||
+          el!==document.activeElement || el.getAttribute('aria-expanded')==='false' ||
+          !['','on','off'].includes(el.autocomplete) ||
+          document.querySelector('input[type=password],input[autocomplete*="cc-"],input[autocomplete="one-time-code"]')) return;
+      const parent=el.closest('[role=combobox]');
+      const id=el.getAttribute('aria-controls') || el.getAttribute('aria-owns') ||
+        parent?.getAttribute('aria-controls') || parent?.getAttribute('aria-owns');
+      const lists=[...document.querySelectorAll<HTMLElement>('[role=listbox]')].filter(b=>
+        b.getClientRects().length && !b.closest('[hidden],[inert],[aria-hidden=true]') &&
+        (id ? b.id===id : parent?.contains(b)));
+      if (lists.length!==1 || lists[0].matches('[aria-busy=true]')) return;
+      const candidates=[...document.querySelectorAll<HTMLElement>('[role=option]')];
+      if (candidates.length>100) return;
+      const named=new Map<string,boolean>();
+      for (const opt of candidates) {
+        if (!opt.getClientRects().length || opt.closest('[hidden],[inert],[aria-hidden=true]') ||
+            !opt.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) continue;
+        const name=(opt.getAttribute('aria-label')||opt.innerText).replace(/\s+/g,' ').trim();
+        if (!name || name.length>110) continue;
+        named.set(name,!named.has(name) && opt.closest('[role=listbox]')===lists[0] &&
+          !opt.matches(':disabled,[aria-disabled=true],[aria-labelledby]') &&
+          !opt.querySelector('input,textarea,select,button,[contenteditable]'));
+      }
+      const options=[...named].filter(([,unique])=>unique).slice(0,5)
+        .map(([name])=>({role:'option',name,exact:true}));
+      if (options.length) return {partial:true,scope:'suggestions',options};
     }).catch(()=>undefined);
   }
   const warning = !effect.observed && params.force
@@ -569,6 +622,7 @@ export async function fillOrSelect(page: Page, kind: "fill" | "select", params: 
     if (!matches) res.warning = "The field holds a different value than requested (reformatted by the page, a token/chip input, or not cleared). Check `value`.";
   }
   res.effect = outcome.effect;
+  if (res.valueMatches && outcome.preview) res.preview = outcome.preview;
   res.observationRequired = outcome.observationRequired;
   if (params.submit && v.kind !== "choice" && !v.submissionSkipped && !v.submissionRefusal) {
     const e = outcome.effect || {};

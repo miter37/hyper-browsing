@@ -98,6 +98,39 @@ export class ElementReferences {
     }
   }
   metadata(ref: string): SnapshotElement | undefined { return this.entries.get(normalizeReference(ref))?.metadata; }
+  // Bind only a unique input that still has its observed accessible label.
+  // Use the same node identity, generation and guard as snapshot references.
+  async fieldRef(field:{role:string;label:string;locator?:{label?:string;placeholder?:string}}) {
+    const spec=field.locator;
+    if (!spec || !(spec.placeholder || spec.label)) return;
+    const locator=spec.placeholder ? this.page.getByPlaceholder(spec.placeholder,{exact:true}) :
+      this.page.getByLabel(spec.label!,{exact:true});
+    const {state,generation}=await this.snapshotState();
+    const handles=await locator.elementHandles();
+    let kept:typeof handles[number]|undefined;
+    try {
+      if (handles.length!==1) return;
+      const node=handles[0];
+      const saved=await node.evaluate((el,{state,guardSource,label})=>{
+        if (!(el instanceof HTMLInputElement) || !['text','search'].includes(el.type) ||
+            el.disabled || el.readOnly || !el.getClientRects().length || el.closest('[hidden],[inert],[aria-hidden=true]')) return;
+        const current=el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.placeholder;
+        if (current.replace(/\s+/g,' ').trim()!==label) return;
+        const guard=eval('('+guardSource+')')(el);
+        let entry=state.ids.get(el);
+        if (!entry || entry.guard!==guard) {
+          if (state.next>state.max) return;
+          entry={id:state.next++,guard};
+          state.ids.set(el,entry);
+        }
+        return {ref:'e'+entry.id,guard};
+      },{state:state as JSHandle<any>,guardSource:REFERENCE_GUARD,label:field.label});
+      if (!saved || generation!==this.generation) return;
+      this.retain(saved.ref,node as ElementHandle<HTMLInputElement>,saved.guard,{tag:'input',ref:saved.ref,role:field.role,name:field.label,...spec},generation);
+      kept=node;
+      return saved.ref;
+    } finally {await Promise.all(handles.filter(h=>h!==kept).map(h=>h.dispose().catch(()=>{})));}
+  }
   semanticLocator(ref: string): LocatorStrategy | undefined {
     const e = this.metadata(ref); if (!e) return undefined;
     const scope = e.context ? { within: e.context } : {};

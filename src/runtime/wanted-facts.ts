@@ -11,12 +11,13 @@ interface Sample {
 interface Scan {
   evidence:Sample[][]; pending:number[]; controls:string[][];
   choices:{role:'button'|'tab';name:string;exact:true}[];
-  rowHits:{field:string;headers:string[];values:string[];caption?:string}[];
+  rowHits:{field:string;also?:string[];headers:string[];values:string[];caption?:string}[];
+  inactive:number[]; activeTab?:string;
   busy:boolean; cutoff:boolean; heading:string; manyCards:boolean;
 }
 type Plan=ReturnType<typeof fieldPlan>;
 type Evidence={label?:string;text:string;context?:string};
-type Clue={field:string;reason?:string;panels?:string[];evidence?:Evidence[];sameEvidenceAs?:string};
+type Clue={field:string;reason?:string;panels?:string[];evidence?:Evidence[];sameEvidenceAs?:string;column?:string};
 
 // Only pivot an unambiguous rectangular set. The original page labels
 // become columns and each distinct section gets its own row.
@@ -48,11 +49,18 @@ function summarize(plan:Plan,scan:Scan) {
       check.push({field,reason:'loading'});
       continue;
     }
-    const rows=scan.rowHits.filter(row=>row.field===field);
+    if (scan.inactive.includes(i)) {
+      check.push({field,reason:'closed_panel',panels:scan.controls[i]});
+      continue;
+    }
+    const rows=scan.rowHits.filter(row=>row.field===field || row.also?.includes(field));
     if (rows.length) {
-      check.push({field,reason:'matching_row',evidence:rows.map(({headers,values,caption})=>({
+      const evidence=rows.map(({headers,values,caption})=>({
         text:headers.map((h,j)=>h+' = '+values[j]).join(' | '),...(caption?{context:caption}:{})
-      }))});
+      }));
+      const key=JSON.stringify(evidence), sameEvidenceAs=seen.get(key);
+      if (!sameEvidenceAs) seen.set(key,field);
+      check.push({field,reason:'matching_row',...(sameEvidenceAs?{sameEvidenceAs}:{evidence})});
       continue;
     }
     const samples=scan.evidence[i];
@@ -79,7 +87,9 @@ function summarize(plan:Plan,scan:Scan) {
       const {label,text,via,context}=exact[0];
       found.push({field,value:text,label,via,...(context?{context}:{})});
     } else if (samples.length || panels.length) {
-      const evidence=[...exact,...samples.filter(s=>s.weak)].slice(0,3).map(({label,text,context,via})=>
+      const sections=samples.length>3 && samples.every(s=>s.via==='row' && s.context && s.label===samples[0].label) &&
+        new Set(samples.map(s=>s.context)).size===samples.length;
+      const evidence=[...exact,...samples.filter(s=>s.weak)].slice(0,sections?8:3).map(({label,text,context,via})=>
         ({...(!['path_match','mention'].includes(via)?{label}:{}),text,...(context?{context}:{})}));
       const key=evidence.length ? JSON.stringify(evidence) : '';
       const sameEvidenceAs=seen.get(key);
@@ -102,6 +112,26 @@ function summarize(plan:Plan,scan:Scan) {
   const other=options.find(o=>o.want.every(field=>!next.want.includes(field)));
   const unique=next && !options.slice(1).some(o=>o.want.length===next.want.length && o.want.some(f=>next.want.includes(f)));
   const comparison=comparisonFor(check);
+  // A requested phrase can be embedded in a longer cell, for example a
+  // separate allowance in the notes for a quota. Point to the intact column
+  // only when unique. This is a clue, never a direct field/value pair.
+  if (comparison && !scan.cutoff && missing.length) {
+    const fold=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+    const cells=comparison.rows.map(row=>row.map(fold));
+    for (const field of [...missing]) {
+      const key=fold(field);
+      if (key.length<5 || !key.includes(' ')) continue;
+      const columns=comparison.columns.filter((_,i)=>i>0 && cells.some(row=>{
+        const text=row[i], at=text.indexOf(key);
+        return at>=0 && !/[\p{L}\p{N}]/u.test(text[at-1]||'') &&
+          !/[\p{L}\p{N}]/u.test(text[at+key.length]||'') && /\d/.test(text);
+      }));
+      if (columns.length===1) {
+        check.push({field,reason:'mentioned_in_comparison',column:columns[0]});
+        missing.splice(missing.indexOf(field),1);
+      }
+    }
+  }
   return {found,check,missing,...(comparison?{comparison}:{}),...(unique?{next:{tool:'click',...next},
     ...(other?{otherPanel:other}:{})}:{}),...(scan.cutoff?{incomplete:true}:{})};
 }
@@ -144,7 +174,7 @@ export function supplementFacts(facts:ReturnType<typeof summarize>,text:string) 
 }
 
 export async function readFacts(page:Page,opts:FactOptions) {
-  if (!Array.isArray(opts.want) || !opts.want.length || opts.want.length>8 ||
+  if (!Array.isArray(opts.want) || !opts.want.length || opts.want.length>16 ||
       opts.want.some(s=>typeof s!=='string'||!s.trim()||s.length>80))
     return {unavailable:'invalid_fields'};
   const want=[...new Set(opts.want.map(s=>s.trim()))];
@@ -175,6 +205,7 @@ export async function readFacts(page:Page,opts:FactOptions) {
         continue;
       }
       return {source:url,...(scan.heading?{heading:scan.heading}:{}), ...summary,
+        ...(scan.activeTab?{activeTab:scan.activeTab}:{}),
         ...(opened.length?{expanded:opened}:{}),...(loading?{loading:true}:{}),
         ...(unresolved?{hint:summary.next?'Check preview first. For a needed panel, click with sessionId, locator and want.':
           scan.rowHits.length || summary.comparison?'Use the reported row values. Check notes and units. Do not apply included adjustments twice.':

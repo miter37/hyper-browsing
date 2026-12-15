@@ -170,7 +170,14 @@ const TABLE_SCRIPT = String.raw`(opts) => {
     if (Number.isNaN(a) || Number.isNaN(b)) return false;
     return f.op === '>' ? a > b : f.op === '>=' ? a >= b : f.op === '<' ? a < b : a <= b;
   });
-  const keep = opts.columns && opts.columns.length ? opts.columns.map(colIndex).filter((i) => i >= 0) : columns.map((_, i) => i);
+  const projection = opts.columns?.length ? opts.columns.map(colIndex) : [];
+  const unknownColumns = (opts.columns || []).filter((_,i) => projection[i] < 0);
+  const keep = projection.length ? projection.filter((i) => i >= 0) : columns.map((_, i) => i);
+  // A projection with a guessed identifier header can silently separate
+  // values from their entities. Keep a matching cell when the header missed.
+  const recoverKey = unknownColumns.length && rowTerms.length;
+  if (!recoverKey && !keep.length) return {found:true,ok:false,reason:'unknown_column',columns,unknownColumns};
+  const keys = new Set();
   const matched = [];
   const numericKeys = rowTerms.length && rowTerms.every(term => /^\d+(?:\.\d+)*$/.test(term)) ? new Set(rowTerms) : null;
   const exact = new Set();
@@ -182,7 +189,11 @@ const TABLE_SCRIPT = String.raw`(opts) => {
       const text = v.toLowerCase();
       return rowTerms.some(term => text.includes(term));
     })) continue;
-    const row = keep.map((i) => vals[i] ?? '');
+    if (recoverKey) {
+      const key = vals.findIndex(v => rowTerms.includes(v.toLowerCase()));
+      if (key >= 0 && !keep.includes(key)) keys.add(key);
+    }
+    const row = recoverKey ? vals.slice() : keep.map((i) => vals[i] ?? '');
     if (opts.links) {
       const a = r.querySelector('a[href]');
       row.push(a ? a.href : '');
@@ -191,6 +202,17 @@ const TABLE_SCRIPT = String.raw`(opts) => {
     // Keep every match but bring complete key rows into the first page.
     if (numericKeys && numericKeys.has(vals[0])) { exact.add(row); keysSeen.add(vals[0]); }
     matched.push(row);
+  }
+  if (recoverKey) {
+    keep.unshift(...keys);
+    if (!keep.length) return {found:true,ok:false,reason:'unknown_column',columns,unknownColumns};
+    for (let j=0;j<matched.length;j++) {
+      const vals=matched[j];
+      const link=opts.links ? vals.pop() : undefined;
+      matched[j]=keep.map(i=>vals[i] ?? '');
+      if (opts.links) matched[j].push(link);
+      if (exact.delete(vals)) exact.add(matched[j]);
+    }
   }
   const keysFirst = numericKeys && keysSeen.size === numericKeys.size && exact.size < matched.length;
   if (keysFirst) matched.sort((a,b) => Number(exact.has(b))-Number(exact.has(a)));
@@ -205,6 +227,30 @@ const TABLE_SCRIPT = String.raw`(opts) => {
   const limit = Math.max(1, Math.min(opts.limit || 50, 500));
   const budget = Math.max(2000, Math.min(opts.maxChars || 15000, 40000));
   const header = names.join('\t');
+  // A collapsed table can have more rows behind a nearby disclosure. Never
+  // inspect the hidden values or activate the control on the user's behalf.
+  let next;
+  if (!matched.length && rowTerms.length && !filters.length && !opts.offset) {
+    const candidates=[];
+    const base=pick.el.nextElementSibling ? pick.el :
+      pick.el.parentElement?.childElementCount===1 ? pick.el.parentElement : null;
+    let sibling=base?.nextElementSibling;
+    for (let i=0;i<2 && sibling;i++,sibling=sibling.nextElementSibling) {
+      if (sibling.matches('table,[role=grid],[role=table],form')) break;
+      const selector='a:not([href]),button,[role=button],[aria-expanded=false]';
+      const controls=sibling.matches(selector) ? [sibling] : [...sibling.querySelectorAll(selector)].slice(0,4);
+      for (const control of controls) {
+        if (hidden(control) || !control.getClientRects().length || control.closest('form,a[href],nav') ||
+            control.matches(':disabled,[aria-disabled=true],[aria-expanded=true],[type=submit]')) continue;
+        const text=textOf(control);
+        if (text.length>80 || !/^(?:(?:see|view|show|display|expand|load)\s+(?:all|more)\b|더\s*보기|전체\s*보기|모두\s*보기)/i.test(text)) continue;
+        candidates.push(text);
+      }
+      if (!controls.length) break;
+    }
+    if (candidates.length===1) next={tool:'click',locator:{text:candidates[0],exact:true},
+      ...(opts.rowTerms.length<=8 && opts.rowTerms.every(t=>t.length<=80)?{want:opts.rowTerms}:{})};
+  }
   const lines = [];
   let size = header.length, i = offset;
   for (; i < matched.length && lines.length < limit; i++) {
@@ -212,10 +258,26 @@ const TABLE_SCRIPT = String.raw`(opts) => {
     if (lines.length && size + line.length + 1 > budget) break;
     lines.push(line); size += line.length + 1;
   }
+  // The rendered row count can be one page of a filtered or virtualized grid.
+  // Preserve the site's own scope and wording. Never infer a count from a number
+  // elsewhere on the page, or from an ARIA row count that may include headers.
+  const root = pick.el.getRootNode();
+  const descriptions = (pick.el.getAttribute('aria-describedby') || '').split(ws).filter(Boolean).slice(0, 6);
+  const status = descriptions.map(id => root.getElementById?.(id))
+    .filter(el => el && !hidden(el) && el.getClientRects().length && el.matches('[role=status],[aria-live],output'))
+    .map(textOf).filter(s => s.length <= 220 && /\d/.test(s));
+  const count = pick.el.getAttribute('aria-rowcount');
+  const ariaRowCount = count && /^[1-9]\d{0,8}$/.test(count) ? Number(count) : undefined;
+  const scoped = status.length || ariaRowCount > pick.rows.length || count === '-1';
   return {
     found: true,
-    table: { index: tables.indexOf(pick), label: label(pick.el) || undefined, totalRows: pick.rows.length },
+    table: { index: tables.indexOf(pick), label: label(pick.el) || undefined,
+      ...(status.length ? {status:[...new Set(status)]} : {}),
+      ...(scoped ? {rowScope:'totalRows and matchedRows cover rendered rows only.',ariaRowCount} : {}),
+      totalRows: pick.rows.length },
     matchedRows: matched.length,
+    ...(next?{next,hint:'No visible row matched. Check the nearby disclosure before using next.'}:{}),
+    ...(unknownColumns.length ? {unknownColumns} : {}),
     ...(keysFirst ? {order:'Exact first-column keys first, followed by other substring matches.',exactKeyRows:exact.size} : {}),
     offset, returned: lines.length,
     nextOffset: i < matched.length ? i : undefined,
