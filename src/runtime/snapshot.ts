@@ -392,7 +392,7 @@ const SNAPSHOT_SCRIPT = `(opts) => {
     if (best < 2 && [e.date, e.name, e.label, e.text, e.testId].some((v) => sameDay(v))) best = 2;
     // Several words ("destination check-in guests") name several controls: rank by the share of words an element holds.
     if (!best && queryWords.length > 1) {
-      const hay = [e.name, e.label, e.hint, e.placeholder, e.text, e.value, e.testId].filter(Boolean).join(" ").toLowerCase();
+      const hay = [e.name, e.label, e.hint, e.placeholder, e.text, e.value, e.testId, e.href].filter(Boolean).join(" ").toLowerCase();
       const held = queryWords.filter((w) => hay.includes(w)).length;
       if (held) best = 0.9 * held / queryWords.length;
     }

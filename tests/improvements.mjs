@@ -307,7 +307,15 @@ test('generic search submission is read but explicit and compact writes stay pro
   assert.equal(result.confirmationRequired,undefined,JSON.stringify(result));
  }
  assert.equal(await page.evaluate(()=>window.searched),2);
+ await page.setContent('<form method="get" action="/search" onsubmit="event.preventDefault()"><input type="search"><button>Search Submit</button></form>');
+ const search=await executePrimitive(page,'press',{locator:{role:'searchbox'},key:'Enter'});
+ assert.equal(search.confirmationRequired,undefined,JSON.stringify(search));
+ for(const attr of ['formmethod="post"','formaction="/pay"']){
+  await page.setContent(`<form method="get" action="/search"><input type="search"><button ${attr}>Search Submit</button></form>`);
+  assert.equal((await executePrimitive(page,'press',{locator:{role:'searchbox'},key:'Enter'})).confirmationRequired,true);
+ }
  for(const [name,action,search] of [
+  ['Search Submit','/search',true],['Search Submit and Pay','/search',true],
   ['Submit','/unknown',false],['Submit search and Pay','/search',true],
   ['Submit order','/search',true],['SubmitOrder','/search',true],['SubmitApplication','/search',true],
   ['Submit search','/account/update',true],['PayNow','/x',true],

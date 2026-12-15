@@ -36,3 +36,19 @@ test('RPC overview failure returns a nonzero exit code, never a false success',a
   });
   assert.equal(result.code,1);assert.equal(JSON.parse(result.stdout).fallbackRequired,true);
 });
+
+test('launcher retains JSON output and exit status outside the repository', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hb launcher '));
+  t.after(() => fs.rm(root, { recursive:true, force:true }));
+  const launch = (...args) => spawnSync(process.execPath, [path.resolve('scripts/launcher.mjs'), 'webctl', ...args], {
+    cwd:root, env: { ...process.env, WEBAGENT_RUNTIME_DIR:root }, encoding:'utf8', timeout:10000, windowsHide:true,
+  });
+  const result = launch('baseline', 'summary');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), []);
+  const failed = launch('baseline', 'record');
+  assert.equal(failed.status, 1);
+  assert.equal(JSON.parse(failed.stderr).error, 'Missing --task');
+  assert.equal(failed.stdout, '');
+  assert.equal((await fs.readdir(root)).includes('browserd.pid'), false);
+});

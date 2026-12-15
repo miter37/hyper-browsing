@@ -9,7 +9,7 @@ import type { Page } from "playwright";
  * table is read here, as rows and columns, with paging and an optional row filter that runs in the page.
  */
 export interface TableFilter { column: string; op: ">" | ">=" | "<" | "<=" | "=" | "!=" | "contains"; value: string | number }
-export interface TableOptions { query?: string; index?: number; offset?: number; limit?: number; where?: TableFilter[]; columns?: string[]; links?: boolean; maxChars?: number }
+export interface TableOptions { query?: string; index?: number; offset?: number; limit?: number; where?: TableFilter[]; rowTerms?: string[]; columns?: string[]; links?: boolean; maxChars?: number }
 
 const TABLE_SCRIPT = String.raw`(opts) => {
   const ws = /\s+/g;
@@ -66,9 +66,31 @@ const TABLE_SCRIPT = String.raw`(opts) => {
       const cs = cellsOf(r);
       return cs.length > 0 && (r.parentElement?.tagName === 'THEAD' || cs.every((c) => c.tagName === 'TH' || c.getAttribute('role') === 'columnheader'));
     };
-    const headRow = rows.find(isHead);
-    let columns = headRow ? cellsOf(headRow).map(textOf) : [];
-    const body = rows.filter((r) => r !== headRow && !isHead(r));
+    // Preserve the column hierarchy for grouped headers. A group title alone cannot
+    // identify the individual values below it. Repeated headers in the body are skipped.
+    const headers = [];
+    const body = [];
+    for (const r of rows) {
+      if (!isHead(r)) body.push(r);
+      else if (!body.length) headers.push(r);
+    }
+    const columns = [];
+    const until = [];
+    for (let level = 0; level < headers.length; level++) {
+      let pos = 0;
+      for (const cell of cellsOf(headers[level])) {
+        while (until[pos] > level) pos++;
+        const title = textOf(cell) || cell.getAttribute('aria-label') || cell.getAttribute('abbr') || cell.title || '';
+        const height = cell.rowSpan === 0 ? headers.length : cell.rowSpan || Number(cell.getAttribute('aria-rowspan')) || 1;
+        const width = cell.colSpan || Number(cell.getAttribute('aria-colspan')) || 1;
+        // Bound work even with a malformed or enormous author-supplied span.
+        const end = Math.min(1000, pos + Math.max(1, Math.floor(width)));
+        for (; pos < end; pos++) {
+          until[pos] = level + height;
+          columns[pos] = [columns[pos],title.replace(ws,' ').trim()].filter(Boolean).join(' / ');
+        }
+      }
+    }
     return { el: t, rows: body, cellsOf, columns };
   };
   const label = (t) => (t.getAttribute('aria-label') || t.querySelector('caption')?.innerText || '').replace(ws, ' ').trim().slice(0, 80);
@@ -77,13 +99,44 @@ const TABLE_SCRIPT = String.raw`(opts) => {
   tables = tables.filter((s) => s.rows.some((r) => s.cellsOf(r).length > 1));
   if (!tables.length) return { found: false, reason: 'no_table', hint: 'No data table or grid on this page. For a list of cards use list_items; for data the page loaded use page_data.' };
   const summary = tables.map((s, i) => ({ index: i, rows: s.rows.length, columns: s.columns.slice(0, 10), label: label(s.el) || undefined }));
+  const rowTerms = [...new Set((opts.rowTerms || []).map(value => value.trim().toLowerCase()))];
+  const rowCache = new Map();
+  const readRow = (s, row, cache=false) => {
+    if (rowCache.has(row)) return rowCache.get(row);
+    const values = s.cellsOf(row).map(c => textOf(c).replace(/\t/g, ' '));
+    if (cache) rowCache.set(row, values);
+    return values;
+  };
   let pick;
   if (Number.isInteger(opts.index)) pick = tables[opts.index];
   else if (opts.query) {
     const q = opts.query.toLowerCase();
     pick = tables.find((s) => s.columns.some((c) => c.toLowerCase().includes(q)) || label(s.el).toLowerCase().includes(q))
       || tables.find((s) => textOf(s.el).toLowerCase().includes(q));
-  } else pick = tables.slice().sort((a, b) => b.rows.length - a.rows.length)[0];
+  } else {
+    const bySize = tables.slice().sort((a, b) => b.rows.length - a.rows.length);
+    pick = bySize[0];
+    // A small current table often sits above a large archive. Compare distinct
+    // requested terms across visible cells only. Keep the size tie-breaker and
+    // never silently change an explicit table selection or an existing filter.
+    if (rowTerms.length && bySize.length > 1 && !opts.where?.length && !opts.columns?.length &&
+        bySize.reduce((n,s)=>n+s.rows.length,0) <= 2000) {
+      let best = 0;
+      for (const s of bySize) {
+        const remaining = new Set(rowTerms);
+        for (const row of s.rows) {
+          for (const v of readRow(s,row,true)) {
+            const text = v.toLowerCase();
+            for (const term of remaining) if (text.includes(term)) remaining.delete(term);
+          }
+          if (!remaining.size) break;
+        }
+        const coverage = rowTerms.length - remaining.size;
+        if (coverage > best) { best = coverage; pick = s; }
+        if (!remaining.size) break;
+      }
+    }
+  }
   if (!pick) return { found: false, reason: 'no_match', tables: summary.slice(0, 12), hint: 'No table matches; pick one by index.' };
 
   const width = Math.max(pick.columns.length, ...pick.rows.slice(0, 50).map((r) => pick.cellsOf(r).length));
@@ -119,17 +172,28 @@ const TABLE_SCRIPT = String.raw`(opts) => {
   });
   const keep = opts.columns && opts.columns.length ? opts.columns.map(colIndex).filter((i) => i >= 0) : columns.map((_, i) => i);
   const matched = [];
+  const numericKeys = rowTerms.length && rowTerms.every(term => /^\d+(?:\.\d+)*$/.test(term)) ? new Set(rowTerms) : null;
+  const exact = new Set();
+  const keysSeen = new Set();
   for (const r of pick.rows) {
-    const cells = pick.cellsOf(r);
-    const vals = cells.map((c) => textOf(c).replace(/\t/g, ' '));
+    const vals = readRow(pick,r);
     if (!pass(vals)) continue;
+    if (rowTerms.length && !vals.some(v => {
+      const text = v.toLowerCase();
+      return rowTerms.some(term => text.includes(term));
+    })) continue;
     const row = keep.map((i) => vals[i] ?? '');
     if (opts.links) {
       const a = r.querySelector('a[href]');
       row.push(a ? a.href : '');
     }
+    // A short numeric key can also be a substring of dates or prices.
+    // Keep every match but bring complete key rows into the first page.
+    if (numericKeys && numericKeys.has(vals[0])) { exact.add(row); keysSeen.add(vals[0]); }
     matched.push(row);
   }
+  const keysFirst = numericKeys && keysSeen.size === numericKeys.size && exact.size < matched.length;
+  if (keysFirst) matched.sort((a,b) => Number(exact.has(b))-Number(exact.has(a)));
   // Unnamed columns that are empty in every row (selection boxes, icons) only cost tokens.
   let names = [...keep.map((i) => columns[i]), ...(opts.links ? ['link'] : [])];
   const drop = new Set(names.map((n, j) => (/^col\d+$/.test(n) && matched.every((r) => !r[j]) ? j : -1)).filter((j) => j >= 0));
@@ -152,6 +216,7 @@ const TABLE_SCRIPT = String.raw`(opts) => {
     found: true,
     table: { index: tables.indexOf(pick), label: label(pick.el) || undefined, totalRows: pick.rows.length },
     matchedRows: matched.length,
+    ...(keysFirst ? {order:'Exact first-column keys first, followed by other substring matches.',exactKeyRows:exact.size} : {}),
     offset, returned: lines.length,
     nextOffset: i < matched.length ? i : undefined,
     format: 'tsv: first line is the header, one row per line, tab-separated',

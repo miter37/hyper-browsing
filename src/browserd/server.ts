@@ -1,4 +1,6 @@
 import { Practice, patternsFor, transferHints, learningReport } from "../runtime/practice";
+import { navigationPreview } from "../runtime/navigation-preview";
+import { compactFactPreview, readFacts, supplementFacts } from "../runtime/wanted-facts";
 import { RepeatGuard } from "../engine/repeat-guard";
 import { knowledgeHome } from "../runtime/knowledge-home";
 import { checkDestination, noteChallenge, InputPaused } from "../engine/input-pacing";
@@ -142,6 +144,45 @@ class ProfileWorker {
     const result = await this.dispatch(method, params);
     if (method === "session.close" || method === "session.open") this.queue.changed();
     await this.afterLoadPopups(method, params, result);
+    if (params.preview === true && result && !params.frame && result.ok !== false) {
+      const id = method === "session.open" ? result.id : params.sessionId;
+      const navigation = method === "session.open" || method === "page.goto" ? result :
+        result.execution === "completed" && result.effect?.urlChanged ? result.effect : undefined;
+      const current = navigation || (method==="page.click" && result.execution==="completed" &&
+        !result.effect?.newSessions?.length ? result.effect : undefined);
+      if (params.want && current?.url && id && this.sessions?.has(id) &&
+          !current.navigationError && !current.blocked && !current.pageState?.blocked &&
+          current.interstitial!=="still" && (!(Number(current.status)>=400) || current.interstitial==="passed")) {
+        const tab=this.sessions.get(id);
+        if (tab.url()===current.url) result.facts=await readFacts(tab,navigation?params:{...params,expand:false});
+        if (result.facts?.unavailable || result.facts?.loading ||
+            (result.facts?.found?.length===params.want.length && !params.focus)) return result;
+      }
+      if (navigation?.url && id && this.sessions?.has(id)) {
+        const focus=params.focus ?? (result.facts?.missing?.length ? result.facts.missing : undefined);
+        const preview = await navigationPreview(this.sessions.get(id), navigation, focus,false,!!result.facts && !params.focus);
+        if (preview) result.preview = preview;
+      } else if (method === "page.click" && !result.preview && result.execution === "completed" &&
+          result.effect?.urlChanged === false && !result.effect.newSessions?.length &&
+          (result.effect.page?.interactiveDelta > 0 || result.effect.page?.appeared?.length) && id && this.sessions?.has(id)) {
+        const fields = await navigationPreview(this.sessions.get(id), result.effect, undefined, true);
+        if (fields) result.preview = fields;
+      } else if (method === "page.fill" && params.submit && result.execution === "completed" &&
+          result.submitted !== false && result.valueMatches && result.value === params.value &&
+          result.effect?.urlChanged === false && !result.effect.newSessions?.length &&
+          result.effect.pageState?.state === "ready" && !result.effect.blocked && id && this.sessions?.has(id)) {
+        const page = this.sessions.get(id);
+        const preview = await inlineResults(page, result.effect.url, params.value).catch(()=>undefined);
+        if (preview) {
+          result.preview = preview;
+          if (result.submitted === "unconfirmed")
+            result.warning = "Enter was pressed. Matching links are visible in this tab. Check these candidates before taking another action. Submission remains unconfirmed.";
+        }
+      }
+    }
+    if (result.facts?.missing?.length && result.preview?.text) supplementFacts(result.facts,result.preview.text);
+    if ((method==="session.open" || method==="page.goto") && result.facts?.found && result.preview?.text && !params.focus)
+      result.preview.text=compactFactPreview(result.facts,result.preview.text);
     return result;
   }
 
@@ -193,6 +234,8 @@ class ProfileWorker {
       return this.dispatchOnPage(method, params, page);
     const guard = this.guards.get(id) || new RepeatGuard();
     this.guards.set(id, guard);
+    const scope = params.mcpView && ["page.snapshot","page.list","page.table","page.extract"].includes(method)
+      ? referencesFor(page).observationScope : undefined;
     const prevented = guard.before(method, params, url);
     const started = Date.now();
     let locator = params.locator;
@@ -201,6 +244,9 @@ class ProfileWorker {
     }
     const result: any = prevented ?? await this.dispatchOnPage(method, params, page);
     if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+    if (scope && page.url() === url && referencesFor(page).observationScope === scope) {
+      result.mcpView = scope;
+    }
     // Learning is optional. A telemetry error must never change the reported outcome of an input.
     try {
       if (!prevented) guard.after(method, params, url, result);
@@ -661,8 +707,26 @@ class ProfileWorker {
     if (page && ["page.click", "page.hover", "page.fill", "page.select", "page.press"].includes(method)) {
       const kind = method.slice(5) as "click" | "hover" | "fill" | "select" | "press";
       const urlBefore = page.url();
+      const prior = params.preview && params.ref && !params.frame ? referencesFor(page).metadata(params.ref) : undefined;
       if (kind === "fill" && !this.knowledge.learningDisabled) rememberTyped(params.sessionId, params.value);
       const result = await executePrimitive(page, kind, params);
+      if (params.preview && !params.frame && !params.observe && result.execution === "not_started" &&
+          (result.reason === "stale_ref" || result.reason === "no_match") && !result.blocked && page.url() === urlBefore) {
+        const label = prior?.name || prior?.label || prior?.placeholder ||
+          params.locator?.name || params.locator?.label || params.locator?.placeholder || params.locator?.text;
+        if (typeof label === "string" && label.trim() && label.length <= 100 && !prior?.nameTruncated) {
+          const fresh = await captureSnapshot(page,{query:label,limit:8,waitMs:0,references:referencesFor(page)}).catch(()=>undefined);
+          if (fresh?.url===urlBefore && page.url()===urlBefore && !fresh.blocked && fresh.pageState?.state==="ready") {
+            const role = prior?.role || params.locator?.role;
+            const candidates = fresh.elements.filter(e=>e.ref && !e.disabled && !e.nameTruncated &&
+              (!role || e.role===role) && (!prior?.href || e.href===prior.href) &&
+              [e.name,e.label,e.placeholder].includes(label)).slice(0,3)
+              .map(e=>({ref:e.ref,role:e.role,label,context:e.context}));
+            if (candidates.length) result.recovery = {candidates,
+              hint:"Fresh observations only. No action was taken. Verify the intended target and context before acting."};
+          }
+        }
+      }
       if (result.ok && kind !== "hover") await this.recordStepMemory(page, params, kind, urlBefore, result).catch(() => {});
       if (result.ok && kind !== "hover") await recordLearningEvent(this.knowledge, page, params.sessionId, kind === "select" ? "fill" : kind, {
         locator: params.locator ? { ...params.locator, ...(params.within ? { within: params.within } : {}) } : referencesFor(page).semanticLocator(params.ref),
@@ -773,6 +837,10 @@ class ProfileWorker {
       }
       return res;
     }
+    if (method === "page.facts") {
+      if (!page) throw new Error("sessionId required");
+      return {facts:await readFacts(page,params)};
+    }
     if (method === "page.snapshot") {
       if (!page) throw new Error("sessionId required");
       const snapshot = await captureSnapshot(page, { query: params.query, limit: params.limit ? Number(params.limit) : undefined, references: referencesFor(page) });
@@ -794,7 +862,7 @@ class ProfileWorker {
     }
     if (method === "page.table") {
       if (!page) throw new Error("sessionId required");
-      const opts = { query: params.query, index: params.index, offset: params.offset, limit: params.limit, where: params.where, columns: params.columns, links: Boolean(params.links), maxChars: params.maxChars };
+      const opts = { query: params.query, index: params.index, offset: params.offset, limit: params.limit, where: params.where, rowTerms: params.rowTerms, columns: params.columns, links: Boolean(params.links), maxChars: params.maxChars };
       // Grids are often filled a moment after the page reports ready: look again briefly before saying none.
       let table: any = await readTable(page, opts);
       for (const delay of [150, 350, 750, 1500]) {
@@ -1099,6 +1167,33 @@ class ProfileWorker {
   }
 }
 
+
+/** A live search may update links without navigating. Only observe. Never repeat Enter,
+ * pick a result automatically, or treat a matching suggestion as proof of submission. */
+async function inlineResults(page: import('playwright').Page, url: string, query: string) {
+  if (!query || query.trim().length < 2 || query.length > 120 || page.url() !== url) return;
+  const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu);
+  if (!words?.length) return;
+  const snap = await captureSnapshot(page,{query,limit:24,waitMs:0,references:referencesFor(page)});
+  if (snap.url !== url || page.url() !== url || snap.blocked || snap.pageState?.state !== "ready") return;
+  const links = [];
+  const seen = new Set<string>();
+  for (const el of snap.elements) {
+    if (!el.ref || !el.href || el.href.includes('<redacted-')) continue;
+    let target: URL;
+    try { target = new URL(el.href,url); } catch { continue; }
+    if (!/^https?:$/.test(target.protocol) || target.username || target.password || seen.has(target.href)) continue;
+    const label = el.name || el.text || "";
+    let path = target.pathname;
+    try { path = decodeURIComponent(path); } catch { /* Keep the original path. */ }
+    const text = (label+" "+path).toLowerCase();
+    if (!words.every(w=>text.includes(w))) continue;
+    seen.add(target.href);
+    links.push({ref:el.ref,title:label.slice(0,120) || path.slice(0,120)});
+    if (links.length===5) break;
+  }
+  if (links.length) return {partial:true,scope:"matching links on current page",links};
+}
 
 /** One RPC endpoint and request ledger, with a separate worker for each named profile.
  * The daemon also handles the installation's default single-profile runtime. */
