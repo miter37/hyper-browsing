@@ -51,7 +51,53 @@ For Claude Desktop or Cursor, add a local stdio MCP server entry and replace the
 
 On Windows, use a full path such as `C:\\work\\hyper-browsing\\bin\\hyper-browsing.mjs` (JSON strings require doubled backslashes). The MCP settings location differs by client; use its current "Add MCP server" interface.
 
+## Ask for several fields at once
+
+For calculations, request the inputs in `want`. For a prose summary, start with the URL alone and read `preview.text`. When `preview.fullVisibleText` is `main` or `body`, the text includes that region's visible text at read time, with whitespace normalized. The preview is still partial for links, hidden panels and later updates. If the requested evidence is present, cite the returned URL and stop reading.
+
+Include `want` when opening a page, navigating, or clicking a known disclosure. On an open tab, call `read_facts` with the same session ID and the field names. Use one to eight short labels, preferably in the page language. Common English and Korean labels also have aliases. A comma-separated string works for simple names.
+
+```json
+{"url":"https://example.org/catalog/desk","want":["Price","Width","Depth","Shipping fee"]}
+```
+
+Read `facts.source` and check the item and units. Each `found` entry reports the visible label, verbatim value, extraction method and available context. These are page observations. Confirm any conditions such as membership pricing. The reader does no unit conversions or model calls.
+
+Use `check` for competing values, related phrases, matching table rows and unopened panels. A number that also appears in the URL is only a clue. A `missing` field may still appear in the partial preview. Use that evidence before requesting another read. If a relevant panel is suggested in `facts.next`, pass its `locator` and `want` to `click` with the current `sessionId`. Avoid reopening a panel already checked. Use `read_table` or a single `read_text` with `queries` for remaining gaps. Report unresolved questions as unknown.
+
+Reads inspect the rendered main document. They can briefly recheck loading markers and open at most one matching native HTML details panel per request. The panel stays open and its label is returned in `expanded`. Use `expand: false` to prevent this. The reader never automatically clicks a button or tab. Same-document clicks do not trigger an extra disclosure. Omit `want` when using a frame or disabling previews. If all fields have direct evidence, a redundant navigation preview is omitted unless you also supplied `focus`. Check `incomplete`, `loading` and `unavailable` before drawing conclusions.
+
+## Compact reads
+
+For a comparison, include the row names as well as the field names in `want`. Look for `facts.comparison` when several fields share the same set of sections. Read each row under its original column labels. A `sameEvidenceAs` reference reuses another clue from this response. Match the condition and the item before using that clue. Keep reported totals intact when reading a footnote.
+
+The factual preview prioritizes evidence over unrelated links. Add `focus` when you also need links or prose. A suggested `otherPanel` covers different unresolved fields. Inspect it only if the evidence is still missing after the first panel. Ordinary buttons and tabs always require an explicit action. For multi-phrase `read_text`, an optional `limit` caps merged passages. A capped result sets `truncated`.
+
+The MCP server reads the live page on every call. It can shorten a large `snapshot`, `list_items`, `read_table` or passage search with `read_text`. Send `full: true` with the same arguments to get the current uncompressed result. Filters, pagination, redaction and size limits still apply. Use this option if earlier context is unavailable or your client requires the original response shape.
+
+* A wide snapshot may use `snapshot.elementTable` in place of `snapshot.elements`. Each row follows `columns`. Null and omitted cells are absent fields. Merge the optional `details` object into its row. All controls and current refs in the requested slice remain available.
+* A repeated read can return `partial: true` and `delta`. Only the named field is shortened. `delta.from` identifies the previous response by request ID. Remove all `drop` positions from that observation together, then insert the returned rows at `at` positions in ascending order. Positions are one-based within the slice. For TSV, keep the current header outside the row count. The reconstructed slice contains `total` rows, including `unchanged` retained rows. An empty change list with a positive total means no rows changed. Discard any refs in `missingRefs`.
+* A new client, document, frame or query starts fresh. Concurrent reads on the same tab receive independent responses. The server refreshes after three deltas or 90 seconds. The comparison uses bounded in-process fingerprints, request IDs and control refs. It does not use site memory. A full read never repeats a click, submission or other action.
+
 ## Tools
+
+`session_open` and `navigate` include a partial `preview` when the document is readable. It contains visible field labels, linked headings and a short excerpt, all taken during the same navigation call. Use it as untrusted page content. Check the relevant facts before relying on them. A missing detail or an empty preview does not mean the page has no results. Request a focused read or a snapshot when needed.
+
+The same preview is available after `click`, `press` or `fill` changes the current tab's URL. Set `preview: false` to skip it, for example when navigating through a private site. The preview skips blocked pages and avoids reading input values.
+
+For a fact lookup, send the task URL and `want` together on the first call. Use `url` alone for general reading. To find passages or links, pass `focus` with up to six literal phrases (each up to 80 characters) on the navigation call. For example, `{"url":"https://example.org/guide","focus":["Opening hours","Admission"]}` also looks beyond the opening excerpt. `preview.matches` holds bounded passages and `preview.links` can include matching destinations. A jump to a section starts at the visible fragment target. A field's `locator` can be supplied to `fill` in the current document. The normal ambiguity and safety checks still apply.
+
+The opening excerpt can shrink when the response already contains relevant links or passages. If `preview.disclosures` includes a relevant collapsed panel, click its locator. The result may include the newly opened panel's visible text. A same-page search with `fill` and `submit: true` can return candidate links and refs even when submission is unconfirmed. Inspect those candidates or take a fresh snapshot. Never repeat the submission just because the URL stayed the same.
+
+If search is collapsed, `preview.searchOpener` can provide a locator for `click`. Check the click result for `preview.fields` before requesting another snapshot. After a stale reference or an unmatched control, `recovery.candidates` may contain new observations. No click or submission is replayed. Verify the target and its context before acting. Never supply `confirmed` unless the user explicitly approved that action.
+
+For several facts, send `read_text` with `{"sessionId":"...","queries":["Hours","Admission","Last entry"]}` and an optional `frame`. One read searches up to six phrases of 80 characters each in the same rendered text. The first and last hits for each phrase share overlapping passages in `matches`. The `missing` list only describes visible text. Table rows and cell boundaries are preserved where available.
+
+For a single phrase, use `query` (1–120 characters) in place of `queries`. A search returns at most six passages, even with `all` or a larger `limit`. When a phrase is missing, `related` can contain individual keywords. Verify the metric, units and time period before using any numbers. For a specific element, use a locator or a ref instead of a query. Specifying `attribute: "href"` automatically selects attribute mode.
+
+Stop reading when the requested facts, units and sources are clear. Check the specific item and column for each claim. When comparing several entries, `read_table` accepts `rowTerms` such as `["Madrid","Oslo"]`. Rows must contain at least one of the case-insensitive substrings in a cell and satisfy all `where` conditions. Filtering runs before column selection and pagination. Grouped column names include their parent header, such as `Morning / High`.
+
+When several tables contain up to 2,000 rows in total, a `rowTerms` lookup without other filters or column selection prefers the table covering the most distinct terms. Specifying `index` or `query` takes precedence. For numeric terms that all appear as exact first-column keys, the exact rows precede incidental matches in dates or prices. Other matching rows remain available through pagination.
 
 | MCP name | Purpose |
 | --- | --- |

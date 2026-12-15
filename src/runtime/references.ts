@@ -32,6 +32,9 @@ export function targetFor(handle: ElementHandle<HTMLElement | SVGElement>): Acti
 }
 
 export class ElementReferences {
+  // Scoped to one frame document. A reload at the same URL is a new observation scope.
+  private documentId = crypto.randomUUID();
+  get observationScope() { return this.documentId; }
   private state?: JSHandle;
   private generation = 0;
   private entries = new Map<string, { handle: ElementHandle<HTMLElement | SVGElement>; guard: string; metadata: SnapshotElement }>();
@@ -64,6 +67,7 @@ export class ElementReferences {
   }
 
   private invalidate() {
+    this.documentId = crypto.randomUUID();
     this.generation++;
     for (const entry of this.entries.values()) void entry.handle.dispose().catch(() => {});
     this.entries.clear();

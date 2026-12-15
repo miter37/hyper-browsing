@@ -290,7 +290,17 @@ const BLOCK_SCRIPT = `(() => {
   // Interstitials that ask the visitor to prove they are human, on the site's own checkpoint page.
   const humanCheck = /unusual (?:browser |network )?(?:traffic|activity)|confirm (?:that )?you(?:'re| are) (?:a )?human|are you a robot|not a robot|automated (?:browsing|access|queries)|자동\\s*입력\\s*방지|로봇이 아닙니다|비정상적인 (?:접근|트래픽|활동)/;
   const longText = ((document.body && document.body.innerText) || "").slice(0, 8000).toLowerCase();
+  // A checkbox instruction alone is common on ordinary forms. Require a verification route too.
+  const verificationRoute = /\\/(?:checkpoint|captcha|challenge|validatecaptcha)(?:\\/|$)/i.test(location.pathname);
+  const confirmToContinue = /(?:check|select|tick) (?:the |this )?(?:check)?box to (?:continue|proceed)|계속하려면\\s*(?:체크\\s*)?(?:상자|박스)를?\\s*(?:선택|체크)/i;
+  if (verificationRoute && confirmToContinue.test(longText))
+    return { kind: "bot-challenge", evidence: "verification step requires manual confirmation" };
   const verificationRequest = /(?:verify|confirm|prove|ensure|check).{0,80}(?:human|not.{0,12}robot)|(?:사람|인간).{0,60}(?:확인|인증)|(?:확인|인증).{0,60}(?:사람|인간)/is;
+  // Some verification screens contain a short instruction without a checkbox or images.
+  const manualCheck = /(?:^|\\/)(?:verify[-_]?human|human[-_]?verification)(?:\\/|$)/i.test(location.pathname)
+    || /^(?:(?:사람|인간)\\s*확인|human verification)(?:$|\\s*[|·-])/.test(title);
+  if ((manualCheck || verificationRoute) && longText.length < 1500 && verificationRequest.test(longText))
+    return { kind: "bot-challenge", evidence: "manual verification page and human confirmation prompt" };
   if (verificationRequest.test(longText)) {
     const seen = new Set();
     const choices = "input[type=checkbox], [role=checkbox]";

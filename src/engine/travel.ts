@@ -35,6 +35,8 @@ const request = z.object({
 type Field = z.infer<typeof field>;
 type Handle = ElementHandle<HTMLElement | SVGElement>;
 const clean = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+// A suggestion may put its region on a second line and the selected label on one line.
+const placeParts = (s: string) => s.split(/[\r\n,，·|()（）]+/).map(clean).filter(Boolean);
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 class Stop extends Error {
@@ -148,13 +150,15 @@ class TravelForm {
           ? this.page.locator('[id="' + controls + '"]').locator('[role=option],li:not(:has([role=option]))')
           : this.page.locator('[role=listbox] [role=option], [role=combobox] [role=option], [role=listbox] li:not([role]):not(:has([role=option]))');
       const visible = options.filter({ visible:true });
-      const name = clean(spec.name || spec.query);
+      const name = placeParts(spec.name || spec.query);
+      if (!name.length) throw new Stop("place_not_found");
+      const startsWithName = (parts: string[]) => name.every((part, index) => part === parts[index]);
       const code = spec.code?.toLowerCase();
       const region = spec.region && clean(spec.region);
       const matching = (label: string) => {
-        const parts = label.split(/[\n,，·|()（）]+/).map(clean).filter(Boolean);
+        const parts = placeParts(label);
         const words = clean(label).split(/[^a-z0-9]+/);
-        const exact = parts[0] === name || (!!code && (name === code || parts.includes(name)));
+        const exact = startsWithName(parts) || (!!code && name.length === 1 && (name[0] === code || parts.includes(name[0])));
         return exact && (!region || parts.includes(region)) && (!code || words.includes(code));
       };
       let previous = "";
@@ -188,8 +192,8 @@ class TravelForm {
           const display = await input.evaluate(el => el.isConnected ? (el as HTMLInputElement).value : "");
           if (await option.isVisible() && await option.getAttribute("aria-selected") !== "true") return;
           if (await input.getAttribute("aria-expanded") === "true") return;
-          const parts = display.split(/[,，·|()（）]+/).map(clean);
-          if (!parts.includes(name) && !(code && parts.includes(code))) return;
+          const parts = placeParts(display);
+          if (!startsWithName(parts) && !(name.length === 1 && parts.includes(name[0])) && !(code && parts.includes(code))) return;
           if (display === spec.query && await input.getAttribute("aria-expanded") !== "false" &&
               await option.getAttribute("aria-selected") !== "true") return;
           return display;

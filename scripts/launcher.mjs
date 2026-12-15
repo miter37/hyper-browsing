@@ -14,6 +14,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { resolveRuntimeDir, claimRuntimeHome } from "./runtime-home.mjs";
+import { checkDaemonHealth } from "./rpc-transport.mjs";
 import { spawn, spawnSync } from "node:child_process";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -144,21 +145,7 @@ async function daemonHealthy(port) {
   if (!fs.existsSync(TOKEN_FILE)) return false;
   const token = fs.readFileSync(TOKEN_FILE, "utf8").trim();
   if (!token) return false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 900);
-  try {
-    const res = await fetch("http://127.0.0.1:" + port + "/health", {
-      headers: { "x-browserd-token": token },
-      signal: controller.signal,
-    });
-    if (!res.ok) return false;
-    const body = await res.json();
-    return Boolean(body && body.status === "ok");
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
+  return checkDaemonHealth({ endpoint: "http://127.0.0.1:" + port, token });
 }
 
 function portIsFree(port) {
@@ -380,6 +367,16 @@ async function main() {
     const port = await resolveDaemonPort();
     process.env.WEBAGENT_PORT = String(port);
     writeEndpointPort(port);
+  }
+
+  if (target === "webctl") {
+    // Preserve the CLI child’s working directory, flags and dotenv lookup in this process.
+    process.chdir(ROOT);
+    process.env.WEBAGENT_HOME = ROOT;
+    process.argv = [process.execPath, path.join(ROOT, TARGETS.webctl), ...args];
+    const { tsImport } = await import("tsx/esm/api");
+    await tsImport(new URL("../src/bin/webctl.ts", import.meta.url).href, import.meta.url);
+    return;
   }
 
   const result = spawnSync(process.execPath, [tsx, path.join(ROOT, TARGETS[target]), ...args], {

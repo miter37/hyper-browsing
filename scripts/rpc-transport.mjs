@@ -1,5 +1,19 @@
 import crypto from 'node:crypto';
 
+/** Check the recorded local daemon before launching a new process. Never send an action here. */
+export async function checkDaemonHealth({ endpoint, token }) {
+  try {
+    const res = await fetch(endpoint + '/health', {
+      headers: { 'x-browserd-token': token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(900),
+    });
+    return res.ok && (await res.json())?.status === 'ok';
+  } catch {
+    return false;
+  }
+}
+
 /** CLI processes are short lived. Use the calling task's stable id across invocations. */
 export function cliOwner(explicit) {
   const key = explicit || process.env.WEBAGENT_OWNER || process.env.CODEX_THREAD_ID || process.env.CLAUDE_CODE_SESSION_ID;

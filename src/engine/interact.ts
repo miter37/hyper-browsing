@@ -76,7 +76,7 @@ const inspectTarget = (el: Element) => {
     clipped,
     scrollClipped,
     checked: isBox ? (s.indeterminate ? "mixed" as const : s.checked) : ariaChecked,
-    expanded: ariaExpanded === "mixed" ? undefined : ariaExpanded,
+    expanded: s.closest("summary")?.closest("details")?.open ?? (ariaExpanded === "mixed" ? undefined : ariaExpanded),
     selected: s.tagName === "OPTION" ? (s as unknown as HTMLOptionElement).selected : (ariaSelected === true ? true : ariaSelected === false ? false : undefined),
     pressed: ariaPressed,
     value: s.tagName === "SELECT"
@@ -187,6 +187,8 @@ export function unresolvedResult(target: Exclude<UniqueResolution, { locator: Lo
 }
 
 export interface ActParams {
+  preview?: boolean;
+  frame?: string;
   locator?: LocatorStrategy;
   ref?: string;
   element?: ElementDefinition;
@@ -428,10 +430,29 @@ async function actNow<T>(
       ? `Clicked a ${near.notAControl}, which is not a control, and nothing changed. Nearest link: "${near.nearestLink.text}" (${near.nearestLink.href}) — use --role link / --css a[href="..."].`
       : `Clicked a ${near.notAControl}, which is not a control, and nothing changed.`;
   }
+  // Only sample a panel tied to the exact control that just opened it. Never
+  // substitute another expanded region on the page or read a form's values.
+  let preview;
+  if (kind === "click" && params.preview === true && !params.frame && !urlChanged && !newSessions.length &&
+      !effect.blocked && effect.pageState.state === "ready" &&
+      (changes.expanded?.after === true || changes.selected?.after === true)) {
+    preview = await target.locator.evaluate((el) => {
+      const control = el.closest("summary,[aria-controls]");
+      if (!control) return;
+      const id = control.getAttribute("aria-controls")?.trim();
+      const root = control.getRootNode() as Document | ShadowRoot;
+      const panel = control.closest("summary")?.closest("details[open]") ||
+        (id && !/\s/.test(id) ? root.getElementById(id) : null);
+      if (!(panel instanceof HTMLElement) || !panel.getClientRects().length || panel.closest('[aria-hidden="true"],[hidden]') ||
+          getComputedStyle(panel).visibility !== "visible" || panel.querySelector('input,textarea,select,[contenteditable]')) return;
+      const text = panel.innerText.trim().slice(0,1400);
+      if (text) return {partial:true, scope:"opened panel", text};
+    }).catch(()=>undefined);
+  }
   const warning = !effect.observed && params.force
     ? "Forced action reported no observed effect (URL, target and page unchanged). Verify with snapshot before assuming it worked."
     : undefined;
-  return { ok: !['blocked','navigation_error'].includes(effect.pageState.state), value, effect, warning,
+  return { ok: !['blocked','navigation_error'].includes(effect.pageState.state), value, effect, warning, ...(preview ? {preview} : {}),
     observationRequired: newSessions.length>0 || effect.pageState.state!=='ready' || undefined, ...resolved, execution: "completed" };
   } finally { popups.stop(); }
   } finally { if (handle) await handle.dispose().catch(() => {}); }

@@ -119,6 +119,21 @@ test('no first-match city selection, exact region disambiguates', async t => {
   assert.equal(await page.inputValue('#city'),'Springfield, Illinois');
 });
 
+test('a multi-part query matches split address lines without choosing the first similar city', async t => {
+  t.mock.method(inputDelay, 'sampleMs', () => 0);
+  const page = await fixture(t, '<input id=city aria-controls=options aria-expanded=false ' +
+    'oninput="options.hidden=false; this.setAttribute(\'aria-expanded\',\'true\')">' +
+    '<ul id=options role=listbox hidden onclick="city.value=event.target.dataset.label; this.hidden=true; city.setAttribute(\'aria-expanded\',\'false\')">' +
+    '<li role=option data-label="wrong">Portland<br>Maine, United States</li>' +
+    '<li role=option data-label="wrong">South Portland<br>Oregon, United States</li>' +
+    '<li role=option data-label="Portland, Oregon, United States">Portland<br>Oregon, United States</li></ul>');
+  const query = 'Portland, Oregon, United States';
+  const result = await fillTravel(page,{steps:[{...place,query}]});
+  assert.equal(result.outcome,'APPLIED',JSON.stringify(result));
+  assert.equal(await page.inputValue('#city'),query);
+  assert.equal(result.actions,3);
+});
+
 test('travel steps use exact airport code, cabin, dates, and rental times without submitting', async t => {
   const page = await fixture(t, `<form onsubmit="window.submitted=true;return false">
     <input id=city aria-controls=list oninput="document.getElementById(\'list\').hidden=false">

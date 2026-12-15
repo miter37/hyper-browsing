@@ -1,31 +1,264 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createMcpHandler} from '../scripts/mcp-server.mjs';
+import {createReadContext} from '../scripts/mcp-context.mjs';
 import {TOOLS,runTool,validateToolInput,locatorFromCliFlags} from '../scripts/mcp-tools.mjs';
 
 const msg=(method,id,params)=>({jsonrpc:'2.0',id,method,params});
 
+test('want is explicit, bounded and normalized once on the MCP boundary',async()=>{
+  const calls=[];
+  const call=async(method,args)=>{calls.push({method,args});return {id:'tab'}};
+  const sessionId='tab',url='https://site.test';
+  await runTool('session_open',{url,want:' Price, Width，Price ',expand:false},call);
+  assert.deepEqual(calls.at(-1).args.want,['Price','Width']);
+  assert.equal(calls.at(-1).args.expand,false);
+  await runTool('read_facts',{sessionId,want:['  Size  ']},call);
+  assert.deepEqual(calls.at(-1),{method:'page.facts',args:{sessionId,want:['Size']}});
+  for(const want of [[],['  '],['x'.repeat(81)],'x,,y',[3],Array.from({length:9},(_,i)=>String(i))])
+    assert.throws(()=>validateToolInput('read_facts',{sessionId,want}),/want/);
+  assert.throws(()=>validateToolInput('session_open',{url,want:'Size',preview:false}),/want/);
+  assert.throws(()=>validateToolInput('navigate',{sessionId,url,expand:true}),/want/);
+});
+
+const cards=()=>Array.from({length:18},(_,i)=>({title:'Room '+i,href:'https://example.test/rooms/'+i,text:'Winter timetable '+i+' · Platform 8'}));
+function feed(requestId,items=cards(),mcpView='doc-A'){
+  return {requestId,mcpView,found:true,observationComplete:true,container:'section#results',offset:0,total:items.length,items};
+}
+const clientFor=rpc=>{
+  const handle=createMcpHandler(rpc);
+  let id=0;
+  return async(name,args={})=>{
+    const reply=await handle(msg('tools/call',++id,{name,arguments:args}));
+    assert.equal(reply.error,undefined,JSON.stringify(reply.error));
+    return JSON.parse(reply.result.content[0].text);
+  };
+};
+
+test('wide snapshots compress repeated keys without losing a ref, field, boolean or item order',async()=>{
+  const elements=Array.from({length:80},(_,i)=>i===1
+    ? {ref:'e1',tag:'input',value:'',disabled:false,role:'searchbox',placeholder:'도시',name:'도시'}
+    : i===2 ? {ref:'e2',tag:'summary',expanded:false}
+    : {ref:'e'+i,role:'link',name:'Tour '+i,tag:'a',href:'/trips/'+i});
+  const base={url:'https://site.test',title:'Tours',pageState:{state:'ready'},observation:{complete:true},elements};
+  let seq=0;
+  const send=clientFor(async()=>({snapshot:base,requestId:'snap'+(++seq),mcpView:'A'}));
+  const snapshot=extra=>send('snapshot',{sessionId:'A',...extra});
+  const first=await snapshot();
+  const {columns,rows}=first.snapshot.elementTable;
+  assert.deepEqual(columns,['ref','role','name','tag','href','details']);
+  const decoded=rows.map(row=>{
+    const {details,...element}=Object.fromEntries(row.flatMap((v,i)=>v==null?[]:[[columns[i],v]]));
+    return {...element,...details};
+  });
+  assert.deepEqual(decoded,elements);
+  assert.equal(first.snapshot.url,base.url);
+  const delta=await snapshot();
+  assert.equal(delta.delta.unchanged,elements.length);
+  assert.equal(delta.delta.from,first.requestId);
+  const full=await snapshot({full:true});
+  assert.deepEqual(full.snapshot,base);
+  assert.ok(JSON.stringify(first).length<JSON.stringify(full).length*0.8);
+  base.observation.complete=false;
+  assert.deepEqual((await snapshot()).snapshot,base);
+});
+
+test('deltas are scoped to a client, session, document, frame, query and page',async()=>{
+  let count=0,view='doc-A';
+  const rpc=async method=>method==='page.list'?feed('r'+(++count),cards(),view):{ok:true};
+  const send=clientFor(rpc),other=clientFor(rpc);
+  const list=(extra={},client=send)=>client('list_items',{sessionId:'A',...extra});
+  assert.equal((await list()).delta,undefined);
+  assert.equal((await list()).delta.unchanged,18);
+  assert.equal((await list({},other)).delta,undefined);
+  assert.equal((await list({sessionId:'B'})).delta,undefined);
+  assert.equal((await list({frame:'inside'})).delta,undefined);
+  assert.equal((await list({frame:'inside'})).delta.unchanged,18);
+  assert.equal((await list({frame:'outside'})).delta,undefined);
+  assert.equal((await list({query:'Room'})).delta,undefined);
+  assert.equal((await list({query:'Room',offset:10})).delta,undefined);
+  assert.equal((await list({query:'Room',offset:10})).delta.unchanged,18);
+  view='doc-B';
+  assert.equal((await list({query:'Room',offset:10})).delta,undefined);
+  assert.equal((await list()).delta,undefined);
+  await send('session_close',{sessionId:'A'});
+  assert.equal((await list()).delta,undefined);
+  await send('session_finish');
+  assert.equal((await list()).delta,undefined);
+  assert.equal((await list({sessionId:'B'})).delta,undefined);
+});
+
+test('a delta reconstructs the current ordered slice including duplicates, changes, moves and removals',async()=>{
+  let a=cards(),seq=0;
+  a.splice(4,0,a[3]);
+  const send=clientFor(async()=>feed('q'+(++seq),a));
+  const list=extra=>send('list_items',{sessionId:'A',...extra});
+  let before=await list();
+  for(const mutate of [
+    x=>{x.splice(3,1);x.unshift({title:'New arrival'});x[9].text='Sold out';},
+    x=>{x.push(x.shift());x.splice(3,1);},
+    x=>{x[5].href='https://example.test/revised';},
+  ]){
+    a=structuredClone(a);
+    mutate(a);
+    const reply=await list(),d=reply.delta;
+    assert.equal(d.from,before.requestId);
+    assert.equal(reply.partial,true);
+    assert.equal(reply.mcpView,undefined);
+    assert.equal(reply.items.length+d.unchanged,d.total);
+    const reconstructed=before.items.filter((_,i)=>!d.drop.includes(i+1));
+    d.at.forEach((idx,i)=>reconstructed.splice(idx-1,0,reply.items[i]));
+    assert.deepEqual(reconstructed,a);
+    before={...reply,items:reconstructed};
+  }
+  assert.deepEqual((await list()).items,a);
+  assert.equal((await list()).delta.unchanged,a.length);
+  a[0].text='Updated while context was missing';
+  const expanded=await list({full:true});
+  assert.deepEqual(expanded.items,a);
+  assert.equal(expanded.delta,undefined);
+  assert.equal((await list()).delta.from,expanded.requestId);
+});
+
+test('no suppression on small responses, failed/partial reads, unsupported daemons or changed content',async()=>{
+  let seq=0,overrides={},items=cards();
+  const send=clientFor(async()=>({...feed('p'+(++seq),items),...overrides}));
+  const list=()=>send('list_items',{sessionId:'one'});
+  await list();
+  for(const unsafe of [{blocked:{kind:'captcha'}},{ok:false},{execution:'outcome_unknown'},{confirmationRequired:true},
+    {observationComplete:false},{transportRecovery:'resumed'},{mcpView:undefined},{found:false}]){
+    overrides=unsafe;
+    assert.equal((await list()).delta,undefined);
+    overrides={};
+    assert.equal((await list()).delta,undefined);
+  }
+  items=cards().map(i=>({...i,text:'Different locations'}));
+  assert.equal((await list()).delta,undefined);
+  items=items.slice(0,1);
+  assert.equal((await list()).delta,undefined);
+  assert.equal((await list()).delta,undefined);
+});
+
+test('overlapping requests and late replies after session_finish cannot seed a delta',async()=>{
+  let pending,delay=false,seq=0;
+  const send=clientFor(async method=>{
+    if(method==='session.closeAll')return {ok:true};
+    if(delay) await new Promise(resolve=>{pending=resolve;});
+    return feed('o'+(++seq));
+  });
+  const list=()=>send('list_items',{sessionId:'same'});
+  await list();
+  delay=true;
+  const slow=list();
+  delay=false;
+  assert.equal((await list()).delta,undefined);
+  pending();
+  assert.equal((await slow).delta,undefined);
+  assert.equal((await list()).delta,undefined);
+  delay=true;
+  const final=list();
+  delay=false;
+  await send('session_finish');
+  pending();
+  assert.equal((await final).delta,undefined);
+  assert.equal((await list()).delta,undefined);
+});
+
+test('a context expires relative to the last full result, and element reads are always fresh',async()=>{
+  let now=100,seq=0;
+  const context=createReadContext(()=>now);
+  const query={sessionId:'s',queries:['Platform']};
+  const read=args=>context.run('read_text',args,async()=>({
+    requestId:'t'+(++seq),mcpView:'same',value:('Platform 33 '+'x'.repeat(2000)).repeat(8)
+  }),runTool);
+  const text=await read({...query,queries:['Platform','missing']});
+  assert.deepEqual(text.missing,['missing']);
+  const many={...query,query:'Platform'};
+  delete many.queries;
+  await read(many);
+  now+=60000;
+  assert.ok((await read(many)).delta);
+  now+=30001;
+  assert.equal((await read(many)).delta,undefined);
+  for(let i=0;i<2;i++)assert.ok((await read({sessionId:'s',locator:{css:'main'}})).value);
+});
+
+// Keep the test server away from the user's live daemon, even if the runtime pointer exists.
+async function isolatedMcp(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-mcp-'));
+  const scripts = path.join(root, 'scripts');
+  await fs.mkdir(scripts);
+  t.after(() => fs.rm(root, { recursive:true, force:true }));
+  for (const file of ['mcp-server.mjs', 'mcp-tools.mjs', 'mcp-context.mjs', 'rpc-transport.mjs', 'runtime-home.mjs']) {
+    await fs.copyFile(path.resolve('scripts', file), path.join(scripts, file));
+  }
+  const start = () => spawn(process.execPath, [path.join(scripts, 'mcp-server.mjs')], {
+    env: {...process.env, WEBAGENT_RUNTIME_DIR: root}, windowsHide:true, timeout:8000,
+  });
+  return { root, scripts, start };
+}
+
 test('failed daemon startup never reports a transmitted action',{timeout:5000},async t=>{
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'hb-mcp-startup-'));
-  t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  const scripts=path.join(root,'scripts');await fs.mkdir(scripts);
-  for(const file of ['mcp-server.mjs','mcp-tools.mjs','rpc-transport.mjs','runtime-home.mjs'])await fs.copyFile(path.resolve('scripts',file),path.join(scripts,file));
+  const {scripts,start} = await isolatedMcp(t);
   await fs.writeFile(path.join(scripts,'launcher.mjs'),'process.stderr.write("Fixture startup failure");process.exit(1);');
-  const child=spawn(process.execPath,[path.join(scripts,'mcp-server.mjs')],{stdio:['pipe','pipe','pipe'],windowsHide:true});
-  t.after(()=>child.kill());
+  const child=start();
   let stdout='',stderr='';child.stdout.setEncoding('utf8');child.stdout.on('data',d=>stdout+=d);
   child.stderr.setEncoding('utf8');child.stderr.on('data',d=>stderr+=d);
   child.stdin.end(JSON.stringify(msg('tools/call',1,{name:'click',arguments:{sessionId:'s',ref:'e1'}}))+'\n');
-  const code=await new Promise(resolve=>child.on('exit',resolve));assert.equal(code,0,stderr);
+  const code=await new Promise(resolve=>child.on('close',resolve));assert.equal(code,0,stderr);
   const response=JSON.parse(stdout);assert.equal(response.result.isError,true);
   const result=JSON.parse(response.result.content[0].text);
   assert.equal(result.execution,'not_started');assert.equal(result.reason,'browser_startup_failed');
   assert.match(result.error,/Fixture startup failure/);
 });
+test('simultaneous MCP calls reuse one healthy daemon without launching the CLI', {timeout: 10000}, async t => {
+  // No launcher.mjs in this fixture. A healthy daemon must work without a CLI subprocess.
+  const { root, start } = await isolatedMcp(t);
+  let probes = 0;
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/health' && req.headers['x-browserd-token'] === 'test-token') {
+      probes++;
+      return res.end(JSON.stringify({status:'ok'}));
+    }
+    if (req.url !== '/rpc' || req.headers.authorization !== 'Bearer test-token') {
+      res.writeHead(401);
+      return res.end();
+    }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const packet = JSON.parse(body);
+    requests.push(packet);
+    res.end(JSON.stringify({ok:true, result:[]}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await fs.writeFile(path.join(root, 'browserd-endpoint.json'), JSON.stringify({port:server.address().port}));
+  await fs.writeFile(path.join(root, 'browserd.token'), 'test-token');
+  const child = start();
+  let stdout = '', stderr = '';
+  child.stdout.on('data', data => stdout += data);
+  child.stderr.on('data', data => stderr += data);
+  child.stdin.end([1, 2].map(id => JSON.stringify(msg('tools/call', id, {name:'session_list', arguments:{}})) + '\n').join(''));
+  const code = await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  assert.equal(code, 0, stderr);
+  const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(replies.map(r => r.id).sort(), [1, 2]);
+  for (const r of replies) assert.equal(r.result.isError, false, JSON.stringify(r));
+  assert.equal(probes, 1);
+  assert.deepEqual(requests.map(p => p.method), ['session.list', 'session.list', 'session.closeAll']);
+  assert.match(requests[0].params.owner, /^mcp-/);
+  assert.equal(new Set(requests.map(p => p.params.owner)).size, 1);
+});
+
 test('MCP initialize, tools/list, ping and notification contract',async()=>{
   const h=createMcpHandler(async()=>({ok:true}));
   const init=await h(msg('initialize',1,{protocolVersion:'2025-06-18',clientInfo:{name:'test',version:'1'},capabilities:{}}));
@@ -39,13 +272,173 @@ test('MCP initialize, tools/list, ping and notification contract',async()=>{
   assert.equal(await h(msg('notifications/initialized',undefined)),null);
   assert.equal(TOOLS.length>=15,true);
 });
+test('discovery puts the task URL and requested fields first without example values to copy',async()=>{
+  const h=createMcpHandler(async()=>assert.fail('discovery must not start a browser'));
+  const intro=(await h(msg('initialize',1,{}))).result.instructions;
+  const tools=(await h(msg('tools/list',2))).result.tools;
+  const open=tools[0];
+  assert.equal(open.name,'session_open');
+  assert.deepEqual(open.inputSchema.required,['url']);
+  assert.deepEqual(Object.keys(open.inputSchema.properties).slice(0,2),['url','want']);
+  assert.deepEqual(Object.keys(tools.find(t=>t.name==='navigate').inputSchema.properties).slice(0,3),['sessionId','url','want']);
+  assert.match(intro.slice(0,200),/session_open.*want/s);
+  assert.match(intro,/want.*calculation inputs/);
+  assert.match(intro,/prose.*url alone/);
+  assert.match(intro,/cite the returned url/);
+  assert.doesNotMatch(intro+JSON.stringify(open),/\["Price","Width"\]|\["Price","Dimensions"\]/);
+  assert.equal(new Set(tools.map(t=>t.name)).size,tools.length);
+});
+
+test('invalid focus gets a targeted correction before navigation, while ordinary URLs need no fields',async()=>{
+  const calls=[];
+  const handle=createMcpHandler(async(method,params)=>{calls.push({method,params});return {id:'tab'}});
+  const open=args=>handle(msg('tools/call',1,{name:'session_open',arguments:args}));
+  const url='https://example.test/collection';
+  const bad=await open({url,focus:true,want:['Title']});
+  assert.match(bad.error.message,/focus.*array.*want/);
+  assert.equal(calls.length,0);
+  await open({url});
+  await open({url,want:['Title']});
+  assert.deepEqual(calls.map(c=>c.params),[{url,preview:true},{url,preview:true,want:['Title']}]);
+});
+
+test('recovery hints are specific to idle diagnostics or a readable page with no pairs',async()=>{
+  const idle={status:'ok',sessions:[],waiting:[]};
+  const status=async data=>runTool('browser_status',{},async()=>data);
+  assert.match((await status(idle)).hint,/session_open.*want/);
+  for(const extra of [{waiting:['ticket']},{sessions:[{id:'tab'}]},{blocked:true},{error:'offline'}])
+    assert.equal((await status({...idle,...extra})).hint,undefined);
+  const facts={found:[],check:[],missing:['sample'],hint:'original'};
+  const preview={text:'An excerpt'};
+  const open=extra=>runTool('session_open',{url:'https://example.test/',want:['sample']},
+    async()=>({id:'tab',facts,preview,...extra}));
+  assert.match((await open({})).facts.hint,/cite url.*read_facts/);
+  for(const extra of [{preview:undefined},{blocked:true},{hint:'stop'},{facts:{...facts,loading:true}},
+    {status:403},{status:404},{status:500},{confirmationRequired:true},
+    {facts:{...facts,unavailable:'document_changed'}},{facts:{...facts,next:{locator:{text:'Expand'}}}},
+    {facts:{...facts,check:[{field:'sample'}]}},{facts:{...facts,found:[{field:'sample'}]}}])
+    assert.equal((await open(extra)).facts.hint,'original');
+});
+
 test('invalid target/unknown tool/unsafe arguments fail before any RPC',async()=>{
   const called=[];const h=createMcpHandler(async(method,params)=>{called.push([method,params]);return {ok:true};});
   assert.equal((await h(msg('tools/call',1,{name:'imaginary',arguments:{}}))).error.code,-32602);
   assert.equal((await h(msg('tools/call',2,{name:'click',arguments:{sessionId:'a',locator:{css:'#a'},ref:'e1'}}))).error.code,-32602);
   assert.equal((await h(msg('tools/call',3,{name:'session_open',arguments:{url:'file:///etc/passwd'}}))).error.code,-32602);
   assert.equal((await h(msg('tools/call',4,{name:'click',arguments:{sessionId:'a',locator:{css:'#a'},arbitrary:true}}))).error.code,-32602);
+  const invalid = async (name,args) => (await h(msg('tools/call',5,{name,arguments:args}))).error.message;
+  assert.match(await invalid('snapshot',{sessionId:'s',limit:150}), /limit must be 1 to 100/);
+  assert.match(await invalid('session_finish',{sessionId:'s'}), /takes no arguments.*\{\}/);
+  assert.match(await invalid('read_text',{sessionId:'s',locator:{selector:'div'}}), /exactly one of .*css/);
+  assert.match(await invalid('navigate',{sessionId:'s',url:'https://x.test',bad:true}), /accepts .*url/);
+  for (const focus of ['city',[],[4],[' '],['a'.repeat(81)],Array(7).fill('a')]) {
+    assert.match(await invalid('session_open',{url:'https://x.test',focus}), /focus/);
+  }
+  assert.match(await invalid('navigate',{sessionId:'s',url:'https://x.test',focus:['city'],preview:false}), /requires preview/);
+  assert.match(await invalid('read_table',{sessionId:'s',where:'X|Y'}), /rowTerms/);
+  for (const rowTerms of [[],[''],[42],Array(25).fill('Z')]) {
+    assert.match(await invalid('read_table',{sessionId:'s',rowTerms}), /rowTerms/);
+  }
   assert.equal(called.length,0);
+});
+test('navigation distinguishes ready error pages from a passed interstitial',async()=>{
+  const open=payload=>runTool('session_open',{url:'https://x.test'},async()=>payload);
+  assert.match((await open({status:402,pageState:{state:'ready'}})).hint,/HTTP 402/);
+  assert.match((await open({status:404})).hint,/observed link/);
+  assert.equal((await open({status:403,interstitial:'passed'})).hint,undefined);
+  assert.equal((await open({status:403,hint:'do not retry'})).hint,'do not retry');
+});
+test('read_text can find literal evidence on the current page without reading it in chunks',async()=>{
+  const calls=[];
+  const read=args=>runTool('read_text',{sessionId:'s',...args},async (method,params)=>{
+    calls.push({method,params});
+    return {value:'Terms [A] 18+'+' '.repeat(30)+'intro '.repeat(1300)+'terms [A] 21+ outdoors'};
+  });
+  const r=await read({query:'terms [a]'});
+  assert.deepEqual(calls,[{method:'page.extract',params:{sessionId:'s',query:'terms [a]',locator:{css:'body'},read:'text',learn:false}}]);
+  assert.equal(r.matches.length,2);
+  assert.match(r.matches[1],/21\+ outdoors/);
+  assert.equal(r.value,undefined);
+  assert.deepEqual((await read({query:'not here'})).matches,[]);
+  for(const invalid of [{ref:'e1'},{locator:{role:'row'}},{read:'value'},{query:'  '},{query:'a'.repeat(121)}])
+    await assert.rejects(read({query:'terms',...invalid}),/query/);
+  assert.equal(calls.length,2);
+  const near=await read({query:'outdoors age terms'});
+  assert.deepEqual(near.matches,[]);
+  assert.match(near.related[0],/21\+ outdoors/);
+});
+test('a passage limit never becomes a bulk element request and tabular boundaries survive',async()=>{
+  const read=limit=>runTool('read_text',{sessionId:'s',query:'Team Dawn',all:true,limit},async (_,params)=>{
+    assert.equal(params.all,undefined);
+    assert.equal(params.limit,undefined);
+    return {value:('Team\tDawn\nScore\t72\n'+'x'.repeat(380)).repeat(9)};
+  });
+  const result=await read(1200);
+  assert.equal(result.matches.length,6);
+  assert.match(result.matches[0],/Team\tDawn\nScore\t72/);
+  assert.equal((await read(1)).matches.length,1);
+  assert.throws(()=>validateToolInput('read_text',{sessionId:'s',ref:'e1',all:true,limit:500}),/300/);
+});
+
+test('batch reads share one observation, merge close hits and reserve a passage for later terms',async()=>{
+  const calls=[];
+  const invoke=args=>runTool('read_text',{sessionId:'s',...args},async (method,params)=>{
+    calls.push({method,params});
+    return {value:'Red seat 8. Blue seat 9. '+'Green '.repeat(1100)+'Lower-deck 55.'};
+  });
+  const queries=['Red','Blue','Green','Lower deck','Upper'];
+  const r=await invoke({frame:'view',queries});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].params.frame,'view');
+  assert.deepEqual(calls[0].params.queries,queries);
+  assert.equal(r.value,undefined);
+  assert.deepEqual(r.missing,['Upper']);
+  assert.equal(r.matches.length,2);
+  assert.match(r.matches[0],/Red seat 8.*Blue seat 9/);
+  assert.match(r.matches[1],/Lower-deck 55/);
+  for(const a of [{query:'bad'},{ref:'e22'},{queries:[]},{queries:[8]},{queries:Array(7).fill('A')},{queries:['X'.repeat(81)]}])
+    await assert.rejects(invoke({queries,...a}),/queries/);
+  assert.equal(calls.length,1);
+});
+
+test('a redundant text mode is harmless in a passage search while other read modes remain invalid',async()=>{
+  for (const q of [{query:'cost'},{queries:['cost','fee']}]) {
+    const args={sessionId:'s',...q};
+    const calls=[];
+    const read=a=>runTool('read_text',a,async(method,params)=>{calls.push({method,params});return {value:'cost 10'}});
+    assert.deepEqual(await read({...args,read:'text'}),await read(args));
+    assert.deepEqual(calls[0],calls[1]);
+    await assert.rejects(read({...args,read:'attribute'}),/quer/);
+    assert.equal(calls.length,2);
+  }
+});
+
+test('multi-phrase reads tolerate a generous limit and cap results after merging passages',async()=>{
+  const body='cost 10'+' filler'.repeat(120)+' fee 20';
+  const get=limit=>runTool('read_text',{sessionId:'s',queries:['cost','fee'],limit},async()=>({value:body}));
+  assert.equal((await get(30)).matches.length,2);
+  const short=await get(1);
+  assert.equal(short.matches.length,1);
+  assert.equal(short.truncated,true);
+});
+
+test('passages finish nearby rows without appending an unlimited paragraph',async()=>{
+  const body='About\nSeats\n'+'x'.repeat(136)+'\nRemaining:\t250 available\n'+'z'.repeat(20000);
+  const call=async()=>({value:body});
+  const read=await runTool('read_text',{sessionId:'s',queries:['Seats']},call);
+  assert.match(read.matches[0],/Remaining:\t250 available/);
+  assert.ok(read.matches[0].length < 300);
+});
+
+test('a read script error suggests structured reads without re-running the command',async()=>{
+  let calls=0;
+  const failed=await runTool('run_script',{sessionId:'s',source:'return ('},async()=>{
+    calls++;
+    return {ok:false,reason:'script_error',error:'SyntaxError'};
+  });
+  assert.equal(calls,1);
+  assert.equal(failed.ok,false);
+  assert.match(failed.hint,/read_text.*section/);
 });
 test('MCP actions relay unchanged to the shared safety engine (no hidden approval)',async()=>{
   const calls=[];
@@ -58,6 +451,7 @@ test('MCP actions relay unchanged to the shared safety engine (no hidden approva
   assert.equal(calls[0].params.confirmed,undefined);
   assert.equal(click.result.isError,true);
   assert.equal(JSON.parse(click.result.content[0].text).confirmationRequired,true);
+  assert.match(JSON.parse(click.result.content[0].text).hint,/Only the user/);
   const done=await h(msg('tools/call',2,{name:'run_saved_action',arguments:{sessionId:'s',actionId:'read_facts'}}));
   assert.equal(done.result.isError,false);
   assert.equal(calls[1].method,'action.run');
@@ -98,7 +492,7 @@ test('read and navigation tools reach the daemon with narrowing arguments',async
   await runTool('navigate',{sessionId:'s',url:'https://example.com/'},call);
   assert.equal(calls[1].method,'page.goto');
   await runTool('click',{sessionId:'s',locator:{role:'link',name:'hide'},nth:2,within:'Top'},call);
-  assert.deepEqual(calls[2].params,{sessionId:'s',locator:{role:'link',name:'hide'},nth:2,within:'Top'});
+  assert.deepEqual(calls[2].params,{sessionId:'s',locator:{role:'link',name:'hide'},nth:2,within:'Top',preview:true});
   for(const [name,args] of [
     ['read_text',{sessionId:'s',ref:'e1',nth:0}],
     ['read_text',{sessionId:'s',locator:{css:'a'},read:'html'}],

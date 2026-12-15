@@ -40,7 +40,9 @@ test("fast CLI and MCP pass profile and concurrency options", async () => {
   const mcp = await runTool("session_open", args, async (method,params)=>({method,params}));
   assert.equal(fast.method,mcp.method);
   assert.deepEqual(JSON.parse(JSON.stringify(fast.params)),args);
-  assert.deepEqual(mcp.params,args);
+  assert.deepEqual(mcp.params,{...args,preview:true});
+  const plain = await runTool("session_open", {...args,preview:false}, async (method,params)=>({method,params}));
+  assert.deepEqual(plain.params,{...args,preview:false});
   assert.equal(await runTool("session_finish", {}, async method=>method), "session.closeAll");
   assert.equal(mapCommandToRpc(["session","wait"], {ticket:"q"}, new Set()).method, "session.wait");
   const resumed = await runTool("session_wait", {ticket:"q"}, async (method,params) => {

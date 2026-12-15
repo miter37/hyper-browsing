@@ -3,16 +3,7 @@ import "dotenv/config";
 import fs from "node:fs/promises";
 import { getConfig } from "../config";
 import { BrowserdClient } from "../browserd/client";
-import { buildRegistry } from "../registry/build";
-import { initSite } from "../site-scaffold";
-import { metricsSummary } from "../runtime/metrics";
-import { loadSite } from "../engine/site-loader";
-import { detectStateOffline } from "../engine/offline";
-import { validateSites } from "../site-validate";
-import { recordBaseline, baselineSummary } from "../runtime/baseline";
 import type { PageSnapshot } from "../runtime/snapshot";
-import { finishLearning } from "../runtime/learning-policy";
-import { learningStatus } from "../runtime/learning";
 
 const config = getConfig();
 const client = new BrowserdClient(config);
@@ -275,8 +266,14 @@ async function main() {
     }));
   }
 
-  if (a === "learning" && b === "status") return print(await learningStatus(config, required("session")));
-  if (a === "learning" && b === "finish") return print(await finishLearning(config, required("session"), await actionInput()));
+  if (a === "learning" && b === "status") {
+    const { learningStatus } = await import("../runtime/learning");
+    return print(await learningStatus(config, required("session")));
+  }
+  if (a === "learning" && b === "finish") {
+    const { finishLearning } = await import("../runtime/learning-policy");
+    return print(await finishLearning(config, required("session"), await actionInput()));
+  }
   if (a === "learning" && b === "report") return print(await client.call("learning.report", { sessionId: required("session") }));
   if (a === "learning" && b === "notes") return print(await client.call(c === "save" ? "learning.notes.save" : "learning.notes", {
     sessionId: required("session"), capability: flag("capability"), input: c === "save" ? await actionInput() : undefined,
@@ -289,7 +286,10 @@ async function main() {
     if (!c) throw new Error("asset status/report requires an action id");
     return print(await client.call(`asset.${b}`, { sessionId: required("session"), siteId: flag("site"), actionId: c, reason: b === "report" ? required("reason") : undefined }));
   }
-  if (a === "registry" && b === "build") return print(await buildRegistry(config));
+  if (a === "registry" && b === "build") {
+    const { buildRegistry } = await import("../registry/build");
+    return print(await buildRegistry(config));
+  }
   if (a === "site" && b === "init") {
     let host = flag("host");
     if (!host && flag("session")) {
@@ -297,19 +297,34 @@ async function main() {
       host = new URL(snap.snapshot.url).hostname;
     }
     if (!host) throw new Error("site init requires --host or --session");
+    const { initSite } = await import("../site-scaffold");
     return print(await initSite(config, required("id"), host, flag("name")));
   }
-  if (a === "site" && b === "validate") return print(await validateSites(config, flag("id")));
-  if (a === "metrics" && b === "summary") return print(await metricsSummary(config));
-  if (a === "baseline" && b === "record") return print(await recordBaseline(config, {
-    task: required("task"), site: flag("site"), durationMs: Number(required("duration-ms")),
-    llmCalls: flag("llm-calls") ? Number(flag("llm-calls")) : undefined,
-    browserActions: flag("browser-actions") ? Number(flag("browser-actions")) : undefined,
-    success: required("success").toLowerCase() === "true", notes: flag("notes")
-  }));
-  if (a === "baseline" && b === "summary") return print(await baselineSummary(config));
+  if (a === "site" && b === "validate") {
+    const { validateSites } = await import("../site-validate");
+    return print(await validateSites(config, flag("id")));
+  }
+  if (a === "metrics" && b === "summary") {
+    const { metricsSummary } = await import("../runtime/metrics");
+    return print(await metricsSummary(config));
+  }
+  if (a === "baseline" && b === "record") {
+    const { recordBaseline } = await import("../runtime/baseline");
+    return print(await recordBaseline(config, {
+      task: required("task"), site: flag("site"), durationMs: Number(required("duration-ms")),
+      llmCalls: flag("llm-calls") ? Number(flag("llm-calls")) : undefined,
+      browserActions: flag("browser-actions") ? Number(flag("browser-actions")) : undefined,
+      success: required("success").toLowerCase() === "true", notes: flag("notes")
+    }));
+  }
+  if (a === "baseline" && b === "summary") {
+    const { baselineSummary } = await import("../runtime/baseline");
+    return print(await baselineSummary(config));
+  }
 
   if (a === "test" && b === "snapshot") {
+    const { loadSite } = await import("../engine/site-loader");
+    const { detectStateOffline } = await import("../engine/offline");
     const site = await loadSite(config, required("site"));
     const snapshot = JSON.parse(await fs.readFile(required("file"), "utf8")) as PageSnapshot;
     return print({ site: site.definition.site.id, ...detectStateOffline(snapshot, site.definition) });

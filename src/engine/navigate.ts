@@ -60,6 +60,15 @@ export async function navigate(page: Page, url: string, options: {
     interstitial = "still";
     const interstitialDeadline = Date.now() + 15000;
     while (Date.now() < interstitialDeadline) {
+      // A visible manual verification step cannot progress by waiting. Leave
+      // the page untouched and report the block. Passive checks keep their grace period.
+      if (options.allowEarlyRead && options.settleMs === undefined && await page.evaluate(() => {
+        const prompt = document.body?.innerText.slice(0,1500) || "";
+        if (!/verify (?:that )?you are (?:a )?human|not a robot|사람인지 확인|로봇이 아닙니다/i.test(prompt)) return false;
+        return [...document.querySelectorAll('input[type=checkbox],[role=checkbox],iframe[title]')].some(el =>
+          !!el.getClientRects().length && getComputedStyle(el).visibility === "visible" &&
+          (el.tagName !== 'IFRAME' || /captcha|verification|challenge/i.test(el.getAttribute('title')||'')));
+      }).catch(()=>false)) break;
       await page.waitForTimeout(1000);
       title = await page.title().catch(() => "");
       if (!isInterstitial(title) && !/^loading\b/i.test(title)) { interstitial = "passed"; break; }

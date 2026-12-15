@@ -50,6 +50,8 @@ Add this entry to your MCP configuration. For a Git checkout, use the [source co
 
 Restart the client and ask the agent to list Chrome profiles, open `https://example.com`, read the heading, and finish the session. The MCP client starts the server and communicates over standard input and output. [MCP setup and troubleshooting](docs/MCP.md)
 
+Agents should prefer a connected Hyper-Browsing MCP server. Use the CLI when MCP is unavailable or lacks a required tool. Never repeat a request across both interfaces.
+
 ### Run a terminal session
 
 ```sh
@@ -151,7 +153,7 @@ These earlier recordings illustrate the workflows. Interfaces and site availabil
 
 ## Multiple agents
 
-1. **Pick a profile.** Use `browser_profiles` to get current names. Give `session_open` the destination URL so work begins in the first tab.
+1. **Open the first page.** Pass the destination URL to `session_open`. Omit the profile to use the default. Call `browser_profiles` only when you need to look up a profile name.
 2. **Reuse the tab.** Use `navigate` for the next page. Request an additional tab only for simultaneous work. Tasks using the same profile can have separate tabs and still share that profile's login and site state.
 3. **Wait when busy.** Pass the returned ticket to `session_wait` until it returns a session. Repeating `session_open` can create competing requests.
 4. **Finish the task.** Call `session_finish` even on failure or cancellation. It releases the task's tabs and pending requests. Idle cleanup provides a second line of protection.

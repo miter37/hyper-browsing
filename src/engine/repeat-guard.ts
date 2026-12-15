@@ -38,14 +38,17 @@ export class RepeatGuard {
     if (r.ok !== false && !r.blocked) this.failed = undefined;
     const s = r.snapshot;
     const content = s ? [s.url,s.title,s.headings,s.open,s.textHits,s.pageState?.state,
-      s.elements?.map(({ref, ...el}: any) => el)] : [r.status,r.value,r.values,r.rows,r.items,r.forms,r.found,r.reason];
+      p.mcpView ? s.elements : s.elements?.map(({ref, ...el}: any) => el)]
+      : [r.status,r.value,r.values,r.rows,r.items,r.forms,r.found,r.reason,r.table,r.tsv,r.matchedRows,r.nextOffset];
     const key = hash([method,p,url,content]);
     const count = this.read?.key === key && now - this.read.at <= 30_000 ? this.read.count + 1 : 1;
     this.read = {key,count,at:now};
     if (count < 2) return;
     r.repetition = {count, hint:method === "page.goto" ? "The same URL was requested repeatedly. Check the current page before reloading."
       : "The same read returned unchanged content. Use a targeted query, wait_for a specific change or use list_items/read_table."};
-    if (method === "page.snapshot" && count >= 3 && !p.query && !p.limit && !p.save && s?.elements?.length > 24) {
+    // MCP has a per-client, reversible delta and an explicit full read. Do not
+    // truncate the source observation before it reaches that layer.
+    if (method === "page.snapshot" && !p.mcpView && count >= 3 && !p.query && !p.limit && !p.save && s?.elements?.length > 24) {
       r.repetition.totalControls = s.elements.length;
       s.elements = s.elements.slice(0,24);
       s.truncated = true;

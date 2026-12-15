@@ -72,7 +72,8 @@ export async function riskFromTarget(target: ActionTarget, submission=false, con
     const form=(control as HTMLInputElement).form || control.closest('form');
     // Enter on a plain link is navigation, not form submission.
     const submits=Boolean(form && (submission || ((control.tagName==='BUTTON' && !/^(button|reset)$/.test((control as HTMLButtonElement).type)) || (control.tagName==='INPUT' && /^(submit|image)$/.test((control as HTMLInputElement).type)))));
-    const submitNames=submits&&form?[...form.elements].filter(b=> (b.tagName==='BUTTON' && !/^(button|reset)$/.test((b as HTMLButtonElement).type)) || (b.tagName==='INPUT' && /^(submit|image)$/.test((b as HTMLInputElement).type))).map(b=>names.read(b)).join(' '):'';
+    const buttons=submits&&form?[...form.elements].filter(b=> (b.tagName==='BUTTON' && !/^(button|reset)$/.test((b as HTMLButtonElement).type)) || (b.tagName==='INPUT' && /^(submit|image)$/.test((b as HTMLInputElement).type))):[];
+    const submitNames=buttons.map(b=>names.read(b)).join(' ');
     const scope=clickable.closest('fieldset,[role=group],[role=radiogroup]');
     return {tag:control.tagName,role:control.getAttribute('role'),type:control.getAttribute('type'),
       name:names.read(control)+' '+(clickable!==control?names.read(clickable):'')+' '+submitNames,
@@ -80,6 +81,9 @@ export async function riskFromTarget(target: ActionTarget, submission=false, con
       context:scope?.getAttribute('aria-label')||scope?.querySelector('legend')?.textContent||(clickable.closest('ul,[role=tablist]') as HTMLElement)?.innerText||'',
       submits,
       formGet:Boolean(form && (form.getAttribute('method')||'').trim().toLowerCase()==='get'),
+      // Match the whole accessible button label, never a suffix of an unrelated action.
+      searchSubmit:buttons.length===1 && !buttons[0].matches('[formmethod],[formaction]') &&
+        /^(?:search submit\s*)+$/i.test(submitNames) && !!form?.querySelector('input[type=search]'),
       // A search form names itself: role=search, a search field, a query-like field name or label, or a search address.
       formSearch:Boolean(form && (form.closest('[role=search]') || form.querySelector('[role=search],input[type=search],[role=searchbox]')
         || [...form.querySelectorAll('input:not([type=hidden]):not([type=password])')].some(i=>/^(q|k|s|kw|ss|query|keyword|keywords|search[_-]?\w*|\w*[_-]?query|term)$/i.test(i.getAttribute('name')||'')
@@ -97,7 +101,9 @@ export async function riskFromTarget(target: ActionTarget, submission=false, con
   const label = withoutStatusPhrases(name.replace(/([a-z])([A-Z])/g,'$1 $2'));
   // Exempt only complete search-submit labels, including repeated accessible names.
   // Longer/compact actions such as SubmitOrder and every action-path cue stay protected.
-  const actionLabel = data.submits && data.formSearch ? label.replace(/(?:\bsubmit\s+(?:search|query)\s*)+$/i,'search') : label;
+  const actionLabel = data.submits && data.formGet && data.searchSubmit
+    ? label.replace(/(?:\bsearch\s+submit\s*)+$/i,'search')
+    : data.submits && data.formSearch ? label.replace(/(?:\bsubmit\s+(?:search|query)\s*)+$/i,'search') : label;
   const direct = heuristicRiskFromText(actionLabel+' '+path);
   // Search wording must never downgrade an explicitly identified write.
   if (direct !== 'read') return direct;
