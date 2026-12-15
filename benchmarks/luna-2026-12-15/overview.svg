@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1090 524" width="1090" height="524" role="img"><title>Correct submissions over time</title>
+<rect width="1090" height="524" rx="20" fill="#101823"/>
+<g font-family="Segoe UI, Arial, sans-serif" fill="#f0f6fa">
+<text x="44" y="48" font-size="29" font-weight="650" fill="#f4f8fb" text-anchor="start">Correct submissions over time</text>
+<text x="1040" y="46" font-size="17" font-weight="600" fill="#b8c7db" text-anchor="end">LUNA HIGH   /   12 SITES</text>
+<path d="M90 414.0h936" stroke="#344354"/>
+<text x="74" y="420.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">0%</text>
+<path d="M90 357.0h936" stroke="#344354"/>
+<text x="74" y="363.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">25%</text>
+<path d="M90 300.0h936" stroke="#344354"/>
+<text x="74" y="306.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">50%</text>
+<path d="M90 243.0h936" stroke="#344354"/>
+<text x="74" y="249.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">75%</text>
+<path d="M90 186.0h936" stroke="#344354"/>
+<text x="74" y="192.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">100%</text>
+<path d="M90.0 186V415" stroke="#273644"/>
+<text x="90.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">0s</text>
+<path d="M246.0 186V415" stroke="#273644"/>
+<text x="246.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">30s</text>
+<path d="M402.0 186V415" stroke="#273644"/>
+<text x="402.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">60s</text>
+<path d="M558.0 186V415" stroke="#273644"/>
+<text x="558.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">90s</text>
+<path d="M714.0 186V415" stroke="#273644"/>
+<text x="714.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">120s</text>
+<path d="M870.0 186V415" stroke="#273644"/>
+<text x="870.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">150s</text>
+<path d="M1026.0 186V415" stroke="#273644"/>
+<text x="1026.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">180s</text>
+<text x="44" y="494" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="start">All 12 tasks stay in the denominator. Only verified answers raise the curves.</text>
+<path d="M44 92h48" stroke="#48e0c1" fill="none" stroke-width="5"/>
+<text x="106" y="99" font-size="21" font-weight="600" fill="#48e0c1" text-anchor="start">Hyper-Browsing MCP</text>
+<text x="106" y="133" font-size="20" font-weight="400" fill="#e8f0f8" text-anchor="start">7 of 12 correct    /    1 within 30s</text>
+<path d="M90 414H245.5V395.0H251.32V376.0H278.33V357.0H471.9V338.0H624.46V319.0H672.05V300.0H903.03V281.0H1026.0" stroke="#48e0c1" fill="none" stroke-width="5" stroke-linejoin="round"/>
+<circle cx="245.5" cy="395.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="251.32" cy="376.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="278.33" cy="357.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="471.9" cy="338.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="624.46" cy="319.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="672.05" cy="300.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="903.03" cy="281.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<path d="M566 92h48" stroke="#ffad67" fill="none" stroke-width="4" stroke-dasharray="10 6"/>
+<text x="628" y="99" font-size="21" font-weight="600" fill="#ffad67" text-anchor="start">Plain Playwright</text>
+<text x="628" y="133" font-size="20" font-weight="400" fill="#e8f0f8" text-anchor="start">7 of 12 correct    /    5 within 30s</text>
+<path d="M90 414H158.13V395.0H176.05V376.0H186.48V357.0H190.35V338.0H196.58V319.0H282.83V300.0H745.58V281.0H1026.0" stroke="#ffad67" fill="none" stroke-width="2" opacity=".42"/>
+<path d="M90 414H158.13V395.0H176.05V376.0H186.48V357.0H190.35V338.0H196.58V319.0H282.83V300.0H745.58V281.0H1026.0" stroke="#ffad67" fill="none" stroke-width="4" stroke-dasharray="10 6" stroke-linejoin="round"/>
+<circle cx="158.13" cy="395.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="176.05" cy="376.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="186.48" cy="357.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="190.35" cy="338.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="196.58" cy="319.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="282.83" cy="300.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="745.58" cy="281.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+</g></svg>

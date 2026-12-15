@@ -1,0 +1,25 @@
+site,tool,status,ms,commands,page_commands,last_page_response_ms,schema_lookups,invalid_names,close_commands,estimated_text_tokens,review
+Hacker News,Hyper-Browsing MCP,pass,31024,4,1,14116,1,1,1,2080,The first five titles and scores matched the live ranks.
+Hacker News,Plain Playwright,pass,19298,1,1,7235,0,0,0,207,The first five titles and scores matched the live ranks.
+GitHub,Hyper-Browsing MCP,pass,29904,3,1,17139,1,0,1,2026,"Both licenses, Rust at 98.1% and release 0.13.15 matched the repository."
+GitHub,Plain Playwright,pass,18553,2,2,12871,0,0,0,4021,"Both licenses, Rust at 98.1% and release 0.13.15 matched the repository."
+Wikipedia,Hyper-Browsing MCP,pass,36217,6,3,26761,1,1,1,2205,"Both dates and populations matched. The gap was 39,131,213 people."
+Wikipedia,Plain Playwright,pass,13102,1,1,7866,0,0,0,2166,"Both dates and populations matched. The gap was 39,131,213 people."
+Apple,Hyper-Browsing MCP,pass,102781,14,9,89280,3,1,1,7308,"Both screen diagonals, native resolutions and weights matched the two sizes."
+Apple,Plain Playwright,pass,20497,2,2,13565,0,0,0,3634,"Both screen diagonals, native resolutions and weights matched the two sizes."
+IKEA,Hyper-Browsing MCP,pass,111932,10,6,64836,3,0,1,5270,"Item 105.220.37, all assembled dimensions and both package figures matched. A submission reminder after the agent answered is included in the clock."
+IKEA,Plain Playwright,pass,37083,5,5,32231,0,0,0,3291,"Item 105.220.37, all assembled dimensions and both package figures matched."
+ESPN,Hyper-Browsing MCP,pass,73443,4,1,18771,1,1,1,3603,Both stat lines matched. The two leading scorers differed by three points. A submission reminder after the agent answered is included in the clock.
+ESPN,Plain Playwright,pass,16549,1,1,10714,0,0,0,3776,Both stat lines matched. The two leading scorers differed by three points.
+Amazon,Hyper-Browsing MCP,blocked,95996,12,9,79402,2,0,1,16829,Two prices and links were visible. USB-A was unverified when a human check appeared.
+Amazon,Plain Playwright,blocked,44215,4,4,32646,0,0,0,4109,Two prices and links were visible. USB-A was unverified when a human check appeared.
+eBay,Hyper-Browsing MCP,blocked,31148,6,1,22222,2,2,1,1724,The home page returned HTTP 403. No listings were available.
+eBay,Plain Playwright,blocked,14465,1,1,9765,0,0,0,131,The home page returned an error before the listings appeared.
+IMDb,Hyper-Browsing MCP,blocked,24968,4,1,15722,1,1,1,1696,IMDb returned HTTP 403 before either movie could be checked.
+IMDb,Plain Playwright,blocked,14051,1,1,9054,0,0,0,71,IMDb returned HTTP 403 before either movie could be checked.
+Airbnb,Hyper-Browsing MCP,pass,156352,27,23,146940,2,1,1,25773,"Both runs found the same Haymarket listing at ₩803,306 with the requested dates and party in the link."
+Airbnb,Plain Playwright,pass,126074,18,18,118681,0,0,0,10766,"Both runs found the same Haymarket listing at ₩803,306 with the requested dates and party in the link."
+Booking.com,Hyper-Browsing MCP,partial,175555,24,19,166816,3,1,1,13189,"Dates were selected, but the city page did not confirm a qualifying room or a three-night total."
+Booking.com,Plain Playwright,partial,48956,4,4,48719,0,0,0,2055,The input locator timed out. The agent stopped without confirming a qualifying room or price.
+Google Flights,Hyper-Browsing MCP,partial,129234,17,14,83670,1,1,1,11124,HB required confirmation for a calendar action. No fare was verified. The clock includes a submission reminder.
+Google Flights,Plain Playwright,blocked,33918,2,2,28774,0,0,0,429,Google displayed a traffic check. The agent tried a second URL in the same session despite the stop instruction and saw the check again.
