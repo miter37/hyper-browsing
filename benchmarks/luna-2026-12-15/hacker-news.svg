@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1090 524" width="1090" height="524" role="img"><title>Hacker News  /  Cumulative commands</title>
+<rect width="1090" height="524" rx="20" fill="#101823"/>
+<g font-family="Segoe UI, Arial, sans-serif" fill="#f0f6fa">
+<text x="44" y="48" font-size="29" font-weight="650" fill="#f4f8fb" text-anchor="start">Hacker News  /  Cumulative commands</text>
+<text x="1040" y="46" font-size="17" font-weight="600" fill="#b8c7db" text-anchor="end">LUNA HIGH   /   ONE RUN EACH</text>
+<path d="M90 414.0h936" stroke="#344354"/>
+<text x="74" y="420.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">0</text>
+<path d="M90 357.0h936" stroke="#344354"/>
+<text x="74" y="363.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">1</text>
+<path d="M90 300.0h936" stroke="#344354"/>
+<text x="74" y="306.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">2</text>
+<path d="M90 243.0h936" stroke="#344354"/>
+<text x="74" y="249.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">3</text>
+<path d="M90 186.0h936" stroke="#344354"/>
+<text x="74" y="192.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">4</text>
+<path d="M90.0 186V415" stroke="#273644"/>
+<text x="90.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">0s</text>
+<path d="M402.0 186V415" stroke="#273644"/>
+<text x="402.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">15s</text>
+<path d="M714.0 186V415" stroke="#273644"/>
+<text x="714.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">30s</text>
+<path d="M1026.0 186V415" stroke="#273644"/>
+<text x="1026.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">45s</text>
+<text x="44" y="494" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="start">Each step is one command. Vertical guides mark last page responses. Diamonds mark submission.</text>
+<path d="M44 92h48" stroke="#48e0c1" fill="none" stroke-width="5"/>
+<text x="106" y="99" font-size="21" font-weight="600" fill="#48e0c1" text-anchor="start">Hyper-Browsing MCP</text>
+<text x="106" y="133" font-size="20" font-weight="400" fill="#e8f0f8" text-anchor="start">Correct    /    31.0s    /    4 commands</text>
+<path d="M383.61 181V415" stroke="#48e0c1" stroke-width="2" opacity=".6" stroke-dasharray="3 5"/>
+<path d="M90 414H182.54V357.0H265.39V300.0H352.08V243.0H470.54V186.0H735.3" stroke="#48e0c1" fill="none" stroke-width="5" stroke-linejoin="round"/>
+<circle cx="182.54" cy="357.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="265.39" cy="300.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="352.08" cy="243.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="470.54" cy="186.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<path d="M735.3 177.0l9 9-9 9-9-9Z" fill="#48e0c1" stroke="#101823" stroke-width="2"/>
+<path d="M566 92h48" stroke="#ffad67" fill="none" stroke-width="4" stroke-dasharray="10 6"/>
+<text x="628" y="99" font-size="21" font-weight="600" fill="#ffad67" text-anchor="start">Plain Playwright</text>
+<text x="628" y="133" font-size="20" font-weight="400" fill="#e8f0f8" text-anchor="start">Correct    /    19.3s    /    1 commands</text>
+<path d="M240.49 181V415" stroke="#ffad67" stroke-width="2" opacity=".6" stroke-dasharray="3 5"/>
+<path d="M90 414H204.21V357.0H491.4" stroke="#ffad67" fill="none" stroke-width="2" opacity=".42"/>
+<path d="M90 414H204.21V357.0H491.4" stroke="#ffad67" fill="none" stroke-width="4" stroke-dasharray="10 6" stroke-linejoin="round"/>
+<circle cx="204.21" cy="357.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<path d="M491.4 348.0l9 9-9 9-9-9Z" fill="#ffad67" stroke="#101823" stroke-width="2"/>
+</g></svg>

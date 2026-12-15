@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1090 524" width="1090" height="524" role="img"><title>Airbnb  /  Cumulative commands</title>
+<rect width="1090" height="524" rx="20" fill="#101823"/>
+<g font-family="Segoe UI, Arial, sans-serif" fill="#f0f6fa">
+<text x="44" y="48" font-size="29" font-weight="650" fill="#f4f8fb" text-anchor="start">Airbnb  /  Cumulative commands</text>
+<text x="1040" y="46" font-size="17" font-weight="600" fill="#b8c7db" text-anchor="end">LUNA HIGH   /   ONE RUN EACH</text>
+<path d="M90 414.0h936" stroke="#344354"/>
+<text x="74" y="420.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">0</text>
+<path d="M90 357.0h936" stroke="#344354"/>
+<text x="74" y="363.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">7</text>
+<path d="M90 300.0h936" stroke="#344354"/>
+<text x="74" y="306.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">14</text>
+<path d="M90 243.0h936" stroke="#344354"/>
+<text x="74" y="249.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">21</text>
+<path d="M90 186.0h936" stroke="#344354"/>
+<text x="74" y="192.0" font-size="17" font-weight="400" fill="#b2c3d6" text-anchor="end">28</text>
+<path d="M90.0 186V415" stroke="#273644"/>
+<text x="90.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">0s</text>
+<path d="M246.0 186V415" stroke="#273644"/>
+<text x="246.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">30s</text>
+<path d="M402.0 186V415" stroke="#273644"/>
+<text x="402.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">60s</text>
+<path d="M558.0 186V415" stroke="#273644"/>
+<text x="558.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">90s</text>
+<path d="M714.0 186V415" stroke="#273644"/>
+<text x="714.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">120s</text>
+<path d="M870.0 186V415" stroke="#273644"/>
+<text x="870.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">150s</text>
+<path d="M1026.0 186V415" stroke="#273644"/>
+<text x="1026.0" y="446" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="middle">180s</text>
+<text x="44" y="494" font-size="18" font-weight="400" fill="#b2c3d6" text-anchor="start">Each step is one command. Vertical guides mark last page responses. Diamonds mark submission.</text>
+<path d="M44 92h48" stroke="#48e0c1" fill="none" stroke-width="5"/>
+<text x="106" y="99" font-size="21" font-weight="600" fill="#48e0c1" text-anchor="start">Hyper-Browsing MCP</text>
+<text x="106" y="133" font-size="20" font-weight="400" fill="#e8f0f8" text-anchor="start">Correct    /    156.4s    /    27 commands</text>
+<path d="M854.09 181V415" stroke="#48e0c1" stroke-width="2" opacity=".6" stroke-dasharray="3 5"/>
+<path d="M90 414H120.45V405.86H141.66V397.71H161.79V389.57H200.1V381.43H221.33V373.29H252.12V365.14H276.01V357.0H312.52V348.86H342.48V340.71H380.14V332.57H406.1V324.43H430.53V316.29H469.11V308.14H488.82V300.0H524.68V291.86H550.02V283.71H581.92V275.57H611.28V267.43H640.82V259.29H669.95V251.14H692.63V243.0H717.08V234.86H743.29V226.71H769.86V218.57H812.2V210.43H853.84V202.29H872.89V194.14H903.03" stroke="#48e0c1" fill="none" stroke-width="5" stroke-linejoin="round"/>
+<circle cx="120.45" cy="405.86" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="141.66" cy="397.71" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="161.79" cy="389.57" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="200.1" cy="381.43" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="221.33" cy="373.29" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="252.12" cy="365.14" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="276.01" cy="357.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="312.52" cy="348.86" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="342.48" cy="340.71" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="380.14" cy="332.57" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="406.1" cy="324.43" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="430.53" cy="316.29" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="469.11" cy="308.14" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="488.82" cy="300.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="524.68" cy="291.86" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="550.02" cy="283.71" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="581.92" cy="275.57" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="611.28" cy="267.43" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="640.82" cy="259.29" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="669.95" cy="251.14" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="692.63" cy="243.0" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="717.08" cy="234.86" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="743.29" cy="226.71" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="769.86" cy="218.57" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="812.2" cy="210.43" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="853.84" cy="202.29" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<circle cx="872.89" cy="194.14" r="4" stroke="#48e0c1" stroke-width="2" fill="#101823"/>
+<path d="M903.03 185.14l9 9-9 9-9-9Z" fill="#48e0c1" stroke="#101823" stroke-width="2"/>
+<path d="M566 92h48" stroke="#ffad67" fill="none" stroke-width="4" stroke-dasharray="10 6"/>
+<text x="628" y="99" font-size="21" font-weight="600" fill="#ffad67" text-anchor="start">Plain Playwright</text>
+<text x="628" y="133" font-size="20" font-weight="400" fill="#e8f0f8" text-anchor="start">Correct    /    126.1s    /    18 commands</text>
+<path d="M707.14 181V415" stroke="#ffad67" stroke-width="2" opacity=".6" stroke-dasharray="3 5"/>
+<path d="M90 414H123.26V405.86H151.71V397.71H210.85V389.57H236.48V381.43H258.66V373.29H298.22V365.14H342.5V357.0H372.94V348.86H406.04V340.71H432.81V332.57H462.59V324.43H489.35V316.29H517.2V308.14H543.62V300.0H574.14V291.86H637.35V283.71H660.87V275.57H707.04V267.43H745.58" stroke="#ffad67" fill="none" stroke-width="2" opacity=".42"/>
+<path d="M90 414H123.26V405.86H151.71V397.71H210.85V389.57H236.48V381.43H258.66V373.29H298.22V365.14H342.5V357.0H372.94V348.86H406.04V340.71H432.81V332.57H462.59V324.43H489.35V316.29H517.2V308.14H543.62V300.0H574.14V291.86H637.35V283.71H660.87V275.57H707.04V267.43H745.58" stroke="#ffad67" fill="none" stroke-width="4" stroke-dasharray="10 6" stroke-linejoin="round"/>
+<circle cx="123.26" cy="405.86" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="151.71" cy="397.71" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="210.85" cy="389.57" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="236.48" cy="381.43" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="258.66" cy="373.29" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="298.22" cy="365.14" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="342.5" cy="357.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="372.94" cy="348.86" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="406.04" cy="340.71" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="432.81" cy="332.57" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="462.59" cy="324.43" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="489.35" cy="316.29" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="517.2" cy="308.14" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="543.62" cy="300.0" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="574.14" cy="291.86" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="637.35" cy="283.71" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="660.87" cy="275.57" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<circle cx="707.04" cy="267.43" r="4" stroke="#ffad67" stroke-width="2" fill="#101823"/>
+<path d="M745.58 258.43l9 9-9 9-9-9Z" fill="#ffad67" stroke="#101823" stroke-width="2"/>
+</g></svg>

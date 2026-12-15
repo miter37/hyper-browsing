@@ -1,0 +1,1549 @@
+[
+  {
+    "site": "Hacker News",
+    "url": "https://news.ycombinator.com/",
+    "task": "현재 첫 화면 순위 1~5번 글의 제목과 점수를 순서대로 알려줘.",
+    "en": "Give the first five ranked headlines and their point scores in order.",
+    "h": {
+      "id": "h1",
+      "status": "pass",
+      "ms": 31024,
+      "intro": 744,
+      "tokens": 2080,
+      "events": [
+        {
+          "op": "TOOL",
+          "at": 4449,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 8432,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 12600,
+          "ms": 1516,
+          "tokens": 1132,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 18295,
+          "ms": 447,
+          "tokens": 70,
+          "error": false
+        }
+      ],
+      "review": "The first five titles and scores matched the live ranks.",
+      "ko": "첫 다섯 제목과 점수가 당시 순위와 일치했다."
+    },
+    "p": {
+      "id": "p1",
+      "status": "pass",
+      "ms": 19298,
+      "intro": 65,
+      "tokens": 207,
+      "events": [
+        {
+          "op": "js",
+          "at": 5491,
+          "ms": 1744,
+          "tokens": 142,
+          "error": false
+        }
+      ],
+      "review": "The first five titles and scores matched the live ranks.",
+      "ko": "첫 다섯 제목과 점수가 당시 순위와 일치했다."
+    }
+  },
+  {
+    "site": "GitHub",
+    "url": "https://github.com/astral-sh/uv",
+    "task": "이 저장소의 라이선스 종류를 모두 확인하고 가장 많이 사용한 언어와 비율, 최신 정식 릴리스 버전을 알려줘.",
+    "en": "Identify all licenses, the top language and its percentage, and the latest stable release of uv.",
+    "h": {
+      "id": "h2",
+      "status": "pass",
+      "ms": 29904,
+      "intro": 744,
+      "tokens": 2026,
+      "events": [
+        {
+          "op": "tools",
+          "at": 6669,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 14378,
+          "ms": 2761,
+          "tokens": 1091,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 23764,
+          "ms": 121,
+          "tokens": 68,
+          "error": false
+        }
+      ],
+      "review": "Both licenses, Rust at 98.1% and release 0.13.15 matched the repository.",
+      "ko": "라이선스 두 개, Rust 98.1%, 버전 0.13.15를 확인했다."
+    },
+    "p": {
+      "id": "p2",
+      "status": "pass",
+      "ms": 18553,
+      "intro": 65,
+      "tokens": 4021,
+      "events": [
+        {
+          "op": "js",
+          "at": 5562,
+          "ms": 2969,
+          "tokens": 2488,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 12867,
+          "ms": 4,
+          "tokens": 1468,
+          "error": false
+        }
+      ],
+      "review": "Both licenses, Rust at 98.1% and release 0.13.15 matched the repository.",
+      "ko": "라이선스 두 개, Rust 98.1%, 버전 0.13.15를 확인했다."
+    }
+  },
+  {
+    "site": "Wikipedia",
+    "url": "https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population",
+    "task": "표에서 일본과 독일의 인구수와 각 통계의 기준일을 확인하고 인구 차이를 명 단위로 계산해 줘.",
+    "en": "Find Japan and Germany’s populations and reference dates. Calculate the population gap in people.",
+    "h": {
+      "id": "h3",
+      "status": "pass",
+      "ms": 36217,
+      "intro": 744,
+      "tokens": 2205,
+      "events": [
+        {
+          "op": "TOOL",
+          "at": 5078,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 9296,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 13825,
+          "ms": 2134,
+          "tokens": 910,
+          "error": false
+        },
+        {
+          "op": "read_table",
+          "at": 21433,
+          "ms": 22,
+          "tokens": 148,
+          "error": false
+        },
+        {
+          "op": "read_table",
+          "at": 26743,
+          "ms": 18,
+          "tokens": 202,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 30566,
+          "ms": 109,
+          "tokens": 67,
+          "error": false
+        }
+      ],
+      "review": "Both dates and populations matched. The gap was 39,131,213 people.",
+      "ko": "두 기준일과 인구수가 맞았고 차이는 39,131,213명이었다."
+    },
+    "p": {
+      "id": "p3",
+      "status": "pass",
+      "ms": 13102,
+      "intro": 65,
+      "tokens": 2166,
+      "events": [
+        {
+          "op": "js",
+          "at": 5972,
+          "ms": 1894,
+          "tokens": 2101,
+          "error": false
+        }
+      ],
+      "review": "Both dates and populations matched. The gap was 39,131,213 people.",
+      "ko": "두 기준일과 인구수가 맞았고 차이는 39,131,213명이었다."
+    }
+  },
+  {
+    "site": "Apple",
+    "url": "https://www.apple.com/macbook-air/specs/",
+    "task": "13형과 15형 MacBook Air의 실제 화면 대각선 길이(인치), 기본 해상도, 무게(kg)를 각각 비교해 줘.",
+    "en": "Compare the 13- and 15-inch MacBook Air displays (actual diagonals and native resolution) and weights in kilograms.",
+    "h": {
+      "id": "h4",
+      "status": "pass",
+      "ms": 102781,
+      "intro": 744,
+      "tokens": 7308,
+      "events": [
+        {
+          "op": "TOOL",
+          "at": 7955,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 13262,
+          "ms": 0,
+          "tokens": 611,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 18813,
+          "ms": 1711,
+          "tokens": 1285,
+          "error": false
+        },
+        {
+          "op": "read_facts",
+          "at": 30902,
+          "ms": 19,
+          "tokens": 292,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 37914,
+          "ms": 0,
+          "tokens": 794,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 45937,
+          "ms": 0,
+          "tokens": 829,
+          "error": false
+        },
+        {
+          "op": "read_text",
+          "at": 51980,
+          "ms": 72,
+          "tokens": 230,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 57761,
+          "ms": 72,
+          "tokens": 341,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 63696,
+          "ms": 1985,
+          "tokens": 356,
+          "error": false
+        },
+        {
+          "op": "read_text",
+          "at": 70932,
+          "ms": 20,
+          "tokens": 513,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 78118,
+          "ms": 47,
+          "tokens": 541,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 82402,
+          "ms": 1998,
+          "tokens": 358,
+          "error": false
+        },
+        {
+          "op": "read_text",
+          "at": 89263,
+          "ms": 17,
+          "tokens": 332,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 95415,
+          "ms": 75,
+          "tokens": 71,
+          "error": false
+        }
+      ],
+      "review": "Both screen diagonals, native resolutions and weights matched the two sizes.",
+      "ko": "두 모델의 대각선 길이와 해상도, 무게가 모두 맞았다."
+    },
+    "p": {
+      "id": "p4",
+      "status": "pass",
+      "ms": 20497,
+      "intro": 65,
+      "tokens": 3634,
+      "events": [
+        {
+          "op": "js",
+          "at": 4931,
+          "ms": 1569,
+          "tokens": 3157,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 12944,
+          "ms": 621,
+          "tokens": 412,
+          "error": false
+        }
+      ],
+      "review": "Both screen diagonals, native resolutions and weights matched the two sizes.",
+      "ko": "두 모델의 대각선 길이와 해상도, 무게가 모두 맞았다."
+    }
+  },
+  {
+    "site": "IKEA",
+    "url": "https://www.ikea.com/us/en/p/billy-bookcase-white-10522037/",
+    "task": "이 책장의 제품번호와 조립 후 폭·깊이·높이, 포장 상자의 길이와 무게를 미국 사이트 표시 단위로 구분해 줘.",
+    "en": "Identify the article number, assembled width, depth and height, plus package length and weight in US units.",
+    "h": {
+      "id": "h5",
+      "status": "pass",
+      "ms": 111932,
+      "intro": 744,
+      "tokens": 5270,
+      "events": [
+        {
+          "op": "tools",
+          "at": 13895,
+          "ms": 0,
+          "tokens": 611,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 19189,
+          "ms": 5591,
+          "tokens": 1040,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 32221,
+          "ms": 0,
+          "tokens": 280,
+          "error": false
+        },
+        {
+          "op": "read_facts",
+          "at": 37440,
+          "ms": 14,
+          "tokens": 161,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 42520,
+          "ms": 0,
+          "tokens": 668,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 48274,
+          "ms": 175,
+          "tokens": 547,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 52867,
+          "ms": 2297,
+          "tokens": 521,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 59356,
+          "ms": 115,
+          "tokens": 284,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 64179,
+          "ms": 657,
+          "tokens": 348,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 70767,
+          "ms": 92,
+          "tokens": 66,
+          "error": false
+        }
+      ],
+      "review": "Item 105.220.37, all assembled dimensions and both package figures matched. A submission reminder after the agent answered is included in the clock.",
+      "ko": "제품번호 105.220.37, 조립 크기와 포장 수치가 모두 맞았다. 답변 후 제출 명령을 다시 안내한 시간까지 포함했다."
+    },
+    "p": {
+      "id": "p5",
+      "status": "pass",
+      "ms": 37083,
+      "intro": 65,
+      "tokens": 3291,
+      "events": [
+        {
+          "op": "js",
+          "at": 5566,
+          "ms": 1629,
+          "tokens": 21,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 13707,
+          "ms": 17,
+          "tokens": 1021,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 20458,
+          "ms": 72,
+          "tokens": 175,
+          "error": true
+        },
+        {
+          "op": "js",
+          "at": 25690,
+          "ms": 1315,
+          "tokens": 982,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 31379,
+          "ms": 852,
+          "tokens": 1027,
+          "error": false
+        }
+      ],
+      "review": "Item 105.220.37, all assembled dimensions and both package figures matched.",
+      "ko": "제품번호 105.220.37, 조립 크기와 포장 수치가 모두 맞았다."
+    }
+  },
+  {
+    "site": "ESPN",
+    "url": "https://www.espn.com/nba/boxscore/_/gameId/401656363",
+    "task": "이 경기에서 각 팀 최다 득점 선수 한 명씩의 팀명, 선수명, 득점, 리바운드, 어시스트를 비교하고 득점 차이를 계산해 줘.",
+    "en": "For each team, identify its top scorer with points, rebounds and assists. Calculate the difference in points.",
+    "h": {
+      "id": "h6",
+      "status": "pass",
+      "ms": 73443,
+      "intro": 744,
+      "tokens": 3603,
+      "events": [
+        {
+          "op": "tools",
+          "at": 5011,
+          "ms": 0,
+          "tokens": 611,
+          "error": false
+        },
+        {
+          "op": "TOOL",
+          "at": 10023,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "session_open",
+          "at": 16721,
+          "ms": 2050,
+          "tokens": 2171,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 24478,
+          "ms": 147,
+          "tokens": 66,
+          "error": false
+        }
+      ],
+      "review": "Both stat lines matched. The two leading scorers differed by three points. A submission reminder after the agent answered is included in the clock.",
+      "ko": "두 선수의 기록이 일치했고 득점 차이는 3점이었다. 답변 후 제출 명령을 다시 안내한 시간까지 포함했다."
+    },
+    "p": {
+      "id": "p6",
+      "status": "pass",
+      "ms": 16549,
+      "intro": 65,
+      "tokens": 3776,
+      "events": [
+        {
+          "op": "js",
+          "at": 4975,
+          "ms": 5739,
+          "tokens": 3711,
+          "error": false
+        }
+      ],
+      "review": "Both stat lines matched. The two leading scorers differed by three points.",
+      "ko": "두 선수의 기록이 일치했고 득점 차이는 3점이었다."
+    }
+  },
+  {
+    "site": "Amazon",
+    "url": "https://www.amazon.com/",
+    "task": "USB-A 유선 마우스 중 개당 25달러 또는 35,000원 이하인 서로 다른 모델 2개를 찾아줘. 각 모델명, 표시 가격과 통화, 상품 링크를 제시하고 더 저렴한 쪽을 골라줘. 묶음과 중고는 제외해.",
+    "en": "Find two distinct single new wired USB-A mice at or below $25 or ₩35,000 each. Give model names, prices, currencies, links and the cheaper pick.",
+    "h": {
+      "id": "h7",
+      "status": "blocked",
+      "ms": 95996,
+      "intro": 744,
+      "tokens": 16829,
+      "events": [
+        {
+          "op": "tools",
+          "at": 5041,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 14416,
+          "ms": 3940,
+          "tokens": 227,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 23427,
+          "ms": 135,
+          "tokens": 5496,
+          "error": false
+        },
+        {
+          "op": "read_facts",
+          "at": 30118,
+          "ms": 684,
+          "tokens": 115,
+          "error": false
+        },
+        {
+          "op": "forms",
+          "at": 38861,
+          "ms": 12,
+          "tokens": 1557,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 45024,
+          "ms": 1,
+          "tokens": 23,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 49120,
+          "ms": 0,
+          "tokens": 589,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 53977,
+          "ms": 1,
+          "tokens": 45,
+          "error": true
+        },
+        {
+          "op": "fill",
+          "at": 63115,
+          "ms": 2464,
+          "tokens": 1184,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 71826,
+          "ms": 158,
+          "tokens": 5872,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 77861,
+          "ms": 1541,
+          "tokens": 784,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 85242,
+          "ms": 92,
+          "tokens": 70,
+          "error": false
+        }
+      ],
+      "review": "Two prices and links were visible. USB-A was unverified when a human check appeared.",
+      "ko": "두 상품의 가격과 링크를 찾았지만 사람 확인 화면에서 단자 규격 검증이 중단됐다."
+    },
+    "p": {
+      "id": "p7",
+      "status": "blocked",
+      "ms": 44215,
+      "intro": 65,
+      "tokens": 4109,
+      "events": [
+        {
+          "op": "js",
+          "at": 5763,
+          "ms": 3464,
+          "tokens": 666,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 14218,
+          "ms": 3370,
+          "tokens": 2290,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 24519,
+          "ms": 13,
+          "tokens": 612,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 29762,
+          "ms": 2884,
+          "tokens": 476,
+          "error": false
+        }
+      ],
+      "review": "Two prices and links were visible. USB-A was unverified when a human check appeared.",
+      "ko": "두 상품의 가격과 링크를 찾았지만 사람 확인 화면에서 단자 규격 검증이 중단됐다."
+    }
+  },
+  {
+    "site": "eBay",
+    "url": "https://www.ebay.com/",
+    "task": "중고 Kindle Paperwhite 11세대 8GB 본체 중 즉시구매 가능한 매물 2개를 찾아줘. 각 제목과 링크, 상품가, 표시된 배송비(무료 포함), 둘을 합친 금액과 통화를 제시하고 더 싼 매물을 골라줘.",
+    "en": "Compare two used 11th-gen 8 GB Kindle Paperwhite Buy It Now listings. Give titles, links, item prices, shipping, delivered totals, currencies and the cheaper pick.",
+    "h": {
+      "id": "h8",
+      "status": "blocked",
+      "ms": 31148,
+      "intro": 744,
+      "tokens": 1724,
+      "events": [
+        {
+          "op": "TOOL",
+          "at": 5274,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 8707,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 12599,
+          "ms": 0,
+          "tokens": 611,
+          "error": false
+        },
+        {
+          "op": "TOOL",
+          "at": 16201,
+          "ms": 1,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "session_open",
+          "at": 20605,
+          "ms": 1617,
+          "tokens": 157,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 26367,
+          "ms": 63,
+          "tokens": 67,
+          "error": false
+        }
+      ],
+      "review": "The home page returned HTTP 403. No listings were available.",
+      "ko": "첫 화면에 HTTP 403이 표시돼 매물을 확인하지 못했다."
+    },
+    "p": {
+      "id": "p8",
+      "status": "blocked",
+      "ms": 14465,
+      "intro": 65,
+      "tokens": 131,
+      "events": [
+        {
+          "op": "js",
+          "at": 5642,
+          "ms": 4123,
+          "tokens": 66,
+          "error": false
+        }
+      ],
+      "review": "The home page returned an error before the listings appeared.",
+      "ko": "첫 화면에서 오류가 발생해 매물을 확인하지 못했다."
+    }
+  },
+  {
+    "site": "IMDb",
+    "url": "https://www.imdb.com/",
+    "task": "영화 인셉션(2010)과 인터스텔라(2014)의 감독, 상영 시간, IMDb 사용자 평점을 각각 확인하고 합산 상영 시간을 분으로 계산해 줘.",
+    "en": "Compare Inception (2010) and Interstellar (2014) by director, runtime and IMDb user score. Add the runtimes in minutes.",
+    "h": {
+      "id": "h9",
+      "status": "blocked",
+      "ms": 24968,
+      "intro": 744,
+      "tokens": 1696,
+      "events": [
+        {
+          "op": "tools",
+          "at": 3671,
+          "ms": 0,
+          "tokens": 611,
+          "error": false
+        },
+        {
+          "op": "TOOL",
+          "at": 8501,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "session_open",
+          "at": 14256,
+          "ms": 1466,
+          "tokens": 262,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 20197,
+          "ms": 63,
+          "tokens": 68,
+          "error": false
+        }
+      ],
+      "review": "IMDb returned HTTP 403 before either movie could be checked.",
+      "ko": "IMDb에서 HTTP 403이 발생해 두 영화를 확인하지 못했다."
+    },
+    "p": {
+      "id": "p9",
+      "status": "blocked",
+      "ms": 14051,
+      "intro": 65,
+      "tokens": 71,
+      "events": [
+        {
+          "op": "js",
+          "at": 5920,
+          "ms": 3134,
+          "tokens": 6,
+          "error": false
+        }
+      ],
+      "review": "IMDb returned HTTP 403 before either movie could be checked.",
+      "ko": "IMDb에서 HTTP 403이 발생해 두 영화를 확인하지 못했다."
+    }
+  },
+  {
+    "site": "Airbnb",
+    "url": "https://www.airbnb.com/",
+    "task": "2027년 3월 3일~6일 호주 시드니에서 성인 2명과 아동 1명이 묵을 숙소를 검색해 줘. 3박 표시 총액이 90만 원 또는 미화 600달러 이하인 한 곳의 이름과 통화 포함 3박 가격, 링크를 알려줘. 인원과 날짜를 확인해 줘.",
+    "en": "Find one Sydney stay for March 3–6, 2027 for two adults and a child. Verify guests and dates, then give the name, link and three-night price up to ₩900,000 or US$600.",
+    "h": {
+      "id": "h10",
+      "status": "pass",
+      "ms": 156352,
+      "intro": 744,
+      "tokens": 25773,
+      "events": [
+        {
+          "op": "TOOL",
+          "at": 5856,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 9934,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 13805,
+          "ms": 3469,
+          "tokens": 278,
+          "error": false
+        },
+        {
+          "op": "forms",
+          "at": 21174,
+          "ms": 11,
+          "tokens": 168,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 25256,
+          "ms": 1716,
+          "tokens": 197,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 31177,
+          "ms": 101,
+          "tokens": 453,
+          "error": false
+        },
+        {
+          "op": "list_items",
+          "at": 35772,
+          "ms": 2846,
+          "tokens": 165,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 42793,
+          "ms": 16,
+          "tokens": 237,
+          "error": false
+        },
+        {
+          "op": "press",
+          "at": 48554,
+          "ms": 3459,
+          "tokens": 189,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 55797,
+          "ms": 192,
+          "tokens": 5412,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 60789,
+          "ms": 0,
+          "tokens": 762,
+          "error": false
+        },
+        {
+          "op": "fill_travel",
+          "at": 65487,
+          "ms": 3391,
+          "tokens": 339,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 72905,
+          "ms": 103,
+          "tokens": 638,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 76697,
+          "ms": 3183,
+          "tokens": 465,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 83593,
+          "ms": 145,
+          "tokens": 4687,
+          "error": false
+        },
+        {
+          "op": "select_dates",
+          "at": 88465,
+          "ms": 1789,
+          "tokens": 121,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 94600,
+          "ms": 1114,
+          "tokens": 280,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 100246,
+          "ms": 97,
+          "tokens": 749,
+          "error": false
+        },
+        {
+          "op": "fill_travel",
+          "at": 105927,
+          "ms": 1374,
+          "tokens": 112,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 111529,
+          "ms": 140,
+          "tokens": 739,
+          "error": false
+        },
+        {
+          "op": "forms",
+          "at": 115891,
+          "ms": 16,
+          "tokens": 179,
+          "error": false
+        },
+        {
+          "op": "read_text",
+          "at": 120593,
+          "ms": 27,
+          "tokens": 97,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 125632,
+          "ms": 95,
+          "tokens": 400,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 130742,
+          "ms": 1832,
+          "tokens": 2509,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 138884,
+          "ms": 150,
+          "tokens": 5349,
+          "error": false
+        },
+        {
+          "op": "read_facts",
+          "at": 146892,
+          "ms": 48,
+          "tokens": 304,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 150555,
+          "ms": 92,
+          "tokens": 66,
+          "error": false
+        }
+      ],
+      "review": "Both runs found the same Haymarket listing at ₩803,306 with the requested dates and party in the link.",
+      "ko": "두 도구 모두 지정 날짜와 인원이 적용된 같은 헤이마켓 숙소와 3박 총액 803,306원을 확인했다."
+    },
+    "p": {
+      "id": "p10",
+      "status": "pass",
+      "ms": 126074,
+      "intro": 65,
+      "tokens": 10766,
+      "events": [
+        {
+          "op": "js",
+          "at": 6396,
+          "ms": 562,
+          "tokens": 9,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 11868,
+          "ms": 6873,
+          "tokens": 402,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 23241,
+          "ms": 12,
+          "tokens": 46,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 28170,
+          "ms": 9,
+          "tokens": 26,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 32435,
+          "ms": 2524,
+          "tokens": 430,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 40043,
+          "ms": 1156,
+          "tokens": 384,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 48557,
+          "ms": 6,
+          "tokens": 46,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 54412,
+          "ms": 1281,
+          "tokens": 530,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 60776,
+          "ms": 9,
+          "tokens": 1458,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 65925,
+          "ms": 605,
+          "tokens": 131,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 71651,
+          "ms": 371,
+          "tokens": 97,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 76799,
+          "ms": 6,
+          "tokens": 635,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 82154,
+          "ms": 671,
+          "tokens": 259,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 87234,
+          "ms": 4,
+          "tokens": 347,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 93104,
+          "ms": 6292,
+          "tokens": 1461,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 105259,
+          "ms": 4,
+          "tokens": 3,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 109782,
+          "ms": 4,
+          "tokens": 4019,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 118662,
+          "ms": 19,
+          "tokens": 418,
+          "error": false
+        }
+      ],
+      "review": "Both runs found the same Haymarket listing at ₩803,306 with the requested dates and party in the link.",
+      "ko": "두 도구 모두 지정 날짜와 인원이 적용된 같은 헤이마켓 숙소와 3박 총액 803,306원을 확인했다."
+    }
+  },
+  {
+    "site": "Booking.com",
+    "url": "https://www.booking.com/",
+    "task": "2027년 3월 3일~6일 시드니에서 성인 2명, 객실 1개로 검색해 줘. 무료 취소와 조식 포함이 모두 명시된 숙소 한 곳의 이름과 통화 포함 3박 표시 총액, 두 조건의 근거를 알려줘.",
+    "en": "Find a Sydney room for two adults for March 3–6, 2027. Give the property name and three-night total, with evidence of free cancellation and included breakfast.",
+    "h": {
+      "id": "h11",
+      "status": "partial",
+      "ms": 175555,
+      "intro": 744,
+      "tokens": 13189,
+      "events": [
+        {
+          "op": "MCP",
+          "at": 9541,
+          "ms": 0,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 13814,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 18235,
+          "ms": 2799,
+          "tokens": 961,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 28046,
+          "ms": 405,
+          "tokens": 191,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 32660,
+          "ms": 242,
+          "tokens": 2238,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 37214,
+          "ms": 1996,
+          "tokens": 363,
+          "error": false
+        },
+        {
+          "op": "select_dates",
+          "at": 43710,
+          "ms": 539,
+          "tokens": 122,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 48722,
+          "ms": 3127,
+          "tokens": 1488,
+          "error": false
+        },
+        {
+          "op": "select_dates",
+          "at": 58207,
+          "ms": 1753,
+          "tokens": 121,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 64410,
+          "ms": 3152,
+          "tokens": 365,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 74410,
+          "ms": 117,
+          "tokens": 1723,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 83082,
+          "ms": 0,
+          "tokens": 762,
+          "error": false
+        },
+        {
+          "op": "fill_travel",
+          "at": 89741,
+          "ms": 6,
+          "tokens": 59,
+          "error": false
+        },
+        {
+          "op": "tools",
+          "at": 93841,
+          "ms": 0,
+          "tokens": 419,
+          "error": false
+        },
+        {
+          "op": "select_dates",
+          "at": 100015,
+          "ms": 1218,
+          "tokens": 122,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 105397,
+          "ms": 67,
+          "tokens": 1145,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 111332,
+          "ms": 66,
+          "tokens": 906,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 116530,
+          "ms": 2492,
+          "tokens": 364,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 136612,
+          "ms": 5207,
+          "tokens": 118,
+          "error": false
+        },
+        {
+          "op": "forms",
+          "at": 148112,
+          "ms": 13,
+          "tokens": 411,
+          "error": false
+        },
+        {
+          "op": "select_dates",
+          "at": 155006,
+          "ms": 720,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "press",
+          "at": 160050,
+          "ms": 1,
+          "tokens": 43,
+          "error": true
+        },
+        {
+          "op": "press",
+          "at": 164448,
+          "ms": 2368,
+          "tokens": 198,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 170748,
+          "ms": 78,
+          "tokens": 69,
+          "error": false
+        }
+      ],
+      "review": "Dates were selected, but the city page did not confirm a qualifying room or a three-night total.",
+      "ko": "날짜는 선택됐지만 도시 페이지에서 조건을 충족하는 객실과 3박 총액을 확인하지 못했다."
+    },
+    "p": {
+      "id": "p11",
+      "status": "partial",
+      "ms": 48956,
+      "intro": 65,
+      "tokens": 2055,
+      "events": [
+        {
+          "op": "js",
+          "at": 4926,
+          "ms": 3404,
+          "tokens": 1455,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 13356,
+          "ms": 12,
+          "tokens": 76,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 18708,
+          "ms": 30004,
+          "tokens": 57,
+          "error": true
+        },
+        {
+          "op": "js",
+          "at": 48716,
+          "ms": 3,
+          "tokens": 402,
+          "error": false
+        }
+      ],
+      "review": "The input locator timed out. The agent stopped without confirming a qualifying room or price.",
+      "ko": "입력란 찾기가 시간 초과됐고 조건을 충족한 객실과 가격을 확인하지 못했다."
+    }
+  },
+  {
+    "site": "Google Flights",
+    "url": "https://www.google.com/travel/flights?hl=en",
+    "task": "2027년 3월 3일 서울에서 도쿄로 가는 성인 1명 편도 직항 일반석을 검색해 줘. 한 편의 항공사, 양쪽 공항 코드, 현지 출발·도착 시각과 표시 운임 및 통화를 알려줘.",
+    "en": "Find a nonstop one-way economy flight for one adult from Seoul to Tokyo on March 3, 2027. Give airline, both airport codes, local times and fare with currency.",
+    "h": {
+      "id": "h12",
+      "status": "partial",
+      "ms": 129234,
+      "intro": 744,
+      "tokens": 11124,
+      "events": [
+        {
+          "op": "TOOL",
+          "at": 5918,
+          "ms": 1,
+          "tokens": 11,
+          "error": true
+        },
+        {
+          "op": "tools",
+          "at": 9748,
+          "ms": 0,
+          "tokens": 123,
+          "error": false
+        },
+        {
+          "op": "session_open",
+          "at": 14532,
+          "ms": 3157,
+          "tokens": 764,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 22678,
+          "ms": 1123,
+          "tokens": 245,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 29443,
+          "ms": 43,
+          "tokens": 621,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 35169,
+          "ms": 2014,
+          "tokens": 238,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 41515,
+          "ms": 596,
+          "tokens": 239,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 46082,
+          "ms": 1006,
+          "tokens": 1143,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 51329,
+          "ms": 59,
+          "tokens": 2766,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 55686,
+          "ms": 718,
+          "tokens": 331,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 60553,
+          "ms": 353,
+          "tokens": 730,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 65411,
+          "ms": 27,
+          "tokens": 289,
+          "error": false
+        },
+        {
+          "op": "fill",
+          "at": 69903,
+          "ms": 410,
+          "tokens": 238,
+          "error": false
+        },
+        {
+          "op": "press",
+          "at": 74716,
+          "ms": 496,
+          "tokens": 246,
+          "error": false
+        },
+        {
+          "op": "snapshot",
+          "at": 79080,
+          "ms": 273,
+          "tokens": 2227,
+          "error": false
+        },
+        {
+          "op": "click",
+          "at": 83628,
+          "ms": 42,
+          "tokens": 101,
+          "error": false
+        },
+        {
+          "op": "session_finish",
+          "at": 89581,
+          "ms": 77,
+          "tokens": 68,
+          "error": false
+        }
+      ],
+      "review": "HB required confirmation for a calendar action. No fare was verified. The clock includes a submission reminder.",
+      "ko": "달력 버튼에서 HB가 확인을 요구해 운임까지 검증하지 못했다. 제출 명령을 다시 안내한 시간도 포함했다."
+    },
+    "p": {
+      "id": "p12",
+      "status": "blocked",
+      "ms": 33918,
+      "intro": 65,
+      "tokens": 429,
+      "events": [
+        {
+          "op": "js",
+          "at": 5644,
+          "ms": 6638,
+          "tokens": 182,
+          "error": false
+        },
+        {
+          "op": "js",
+          "at": 22769,
+          "ms": 6005,
+          "tokens": 182,
+          "error": false
+        }
+      ],
+      "review": "Google displayed a traffic check. The agent tried a second URL in the same session despite the stop instruction and saw the check again.",
+      "ko": "접근 제한 후 중단 지시와 달리 같은 세션에서 URL을 한 번 더 열었다. 두 화면 모두 제한 안내였다."
+    }
+  }
+]

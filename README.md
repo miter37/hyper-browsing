@@ -109,30 +109,219 @@ Reading the visible page text after navigation took 44 / 74 ms on Hacker News, 6
 
 ## Agent timings
 
-*Earlier in-house comparison · December 2026 · 500–1,000 ms spacing*
+**GPT-6 Luna High · 12 live sites · one run per tool per site · December 15, 2026**
 
-These runs include agent reasoning and browser startup. The table above isolates scripted interactions.
+Both tools returned **7 correct answers out of 12**. Plain Playwright finished sooner on all seven shared successes. At 30 seconds, Playwright had five correct submissions and Hyper-Browsing had one.
 
-**Both agents completed all five tasks.** Hyper-Browsing finished the first Airbnb form in **81.4 s**. Plain Playwright was faster on the repeat and on all three lookups.
+![Correct answers out of 12 versus elapsed time. Both tools reached seven by 180 seconds.](benchmarks/luna-2026-12-15/overview.svg)
 
-| Task | Hyper-Browsing CLI | Plain Playwright |
+| End-to-end results | Hyper-Browsing MCP | Plain Playwright |
 | --- | ---: | ---: |
-| Airbnb · Osaka, June 7–11 | **81.4 s** | 222.8 s¹ |
-| Airbnb · repeat, June 14–18 | 74.2 s | **67.7 s** |
-| Hacker News · first five titles and scores | 25.0 s | **11.9 s** |
-| Wikipedia · first five countries and populations | 20.0 s | **15.6 s** |
-| GitHub · Playwright description, license and first three folders | 21.9 s | **12.5 s** |
+| Correct by 60 seconds | 3/12 | 6/12 |
+| Median time on the seven shared successes | 73.4 s | 19.3 s |
+| Commands across all 12 runs | 131 | 42 |
+| Estimated text tokens returned across all 12 runs | 92,827 | 34,656 |
 
-¹ The first Playwright run included a Windows terminal error, a change of helper, file contention and a 30-second locator timeout. On the repeat, both agents reused their helpers and prior experience. Both verified the dates, two adults and one child on the form and stopped before Search.
+**The interface affected these timings.** Both agents worked through a text bridge. Playwright could batch operations in JavaScript. HB agents made 21 schema lookups and tried placeholder command names 10 times. Three HB runs needed a reminder to submit, including two correct answers. All that time counts. Each pair is a single observation.
+
+[Method and limitations](benchmarks/luna-2026-12-15/README.md) · [Run data](benchmarks/luna-2026-12-15/results.csv) · [Download the interactive charts](https://raw.githubusercontent.com/miter37/hyper-browsing/main/benchmarks/luna-2026-12-15/explore.html) · [IKEA replay at 1× · MP4](https://raw.githubusercontent.com/miter37/hyper-browsing/main/benchmarks/luna-2026-12-15/ikea.mp4)
+
+**Select a site** to compare both command timelines. Vertical guides show the final page response, diamonds show submission. HB means Hyper-Browsing MCP and PW means plain Playwright. An early stop on an error earns no completion credit.
 
 <details>
-<summary>How we measured · self-reported, December 2026</summary>
+<summary><strong>Hacker News</strong>　·　HB Correct 31.0s　/　PW Correct 19.3s</summary>
 
-Two independent agents used the same model (GPT-6.1 Sol, high reasoning), Windows machine and headless Chrome. One used the Hyper-Browsing CLI with site memory and learning off. The other used Playwright 1.63.0 directly, with no skills. Each could prepare a generic helper before seeing the tasks. Playwright's helper opened a page and printed its visible text. The CLI wrapper set the environment and task owner.
+Give the first five ranked headlines and their point scores in order.
 
-Each row represents one attempt per agent. We started the clock when the agent received the task, before Chrome opened, and stopped it when the agent submitted its answer. Times include reasoning, tool calls, retries and network waits. We checked answers against each other and the reported page evidence. Machine load and setup differed between runs. The scripted May recording above is separate.
+![Hacker News  ·  HB Correct 31.0s  /  PW Correct 19.3s](benchmarks/luna-2026-12-15/hacker-news.svg)
 
-[Task prompts and elapsed milliseconds](docs/agent-timings.csv)
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Correct | 14.1 | 31.0 | 4 | 2,080 |
+| PW | Correct | 7.2 | 19.3 | 1 | 207 |
+
+The first five titles and scores matched the live ranks.
+
+</details>
+
+<details>
+<summary><strong>GitHub</strong>　·　HB Correct 29.9s　/　PW Correct 18.6s</summary>
+
+Identify all licenses, the top language and its percentage, and the latest stable release of uv.
+
+![GitHub  ·  HB Correct 29.9s  /  PW Correct 18.6s](benchmarks/luna-2026-12-15/github.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Correct | 17.1 | 29.9 | 3 | 2,026 |
+| PW | Correct | 12.9 | 18.6 | 2 | 4,021 |
+
+Both licenses, Rust at 98.1% and release 0.13.15 matched the repository.
+
+</details>
+
+<details>
+<summary><strong>Wikipedia</strong>　·　HB Correct 36.2s　/　PW Correct 13.1s</summary>
+
+Find Japan and Germany’s populations and reference dates. Calculate the population gap in people.
+
+![Wikipedia  ·  HB Correct 36.2s  /  PW Correct 13.1s](benchmarks/luna-2026-12-15/wikipedia.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Correct | 26.8 | 36.2 | 6 | 2,205 |
+| PW | Correct | 7.9 | 13.1 | 1 | 2,166 |
+
+Both dates and populations matched. The gap was 39,131,213 people.
+
+</details>
+
+<details>
+<summary><strong>Apple</strong>　·　HB Correct 102.8s　/　PW Correct 20.5s</summary>
+
+Compare the 13- and 15-inch MacBook Air displays (actual diagonals and native resolution) and weights in kilograms.
+
+![Apple  ·  HB Correct 102.8s  /  PW Correct 20.5s](benchmarks/luna-2026-12-15/apple.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Correct | 89.3 | 102.8 | 14 | 7,308 |
+| PW | Correct | 13.6 | 20.5 | 2 | 3,634 |
+
+Both screen diagonals, native resolutions and weights matched the two sizes.
+
+</details>
+
+<details>
+<summary><strong>IKEA</strong>　·　HB Correct 111.9s　/　PW Correct 37.1s</summary>
+
+Identify the article number, assembled width, depth and height, plus package length and weight in US units.
+
+![IKEA  ·  HB Correct 111.9s  /  PW Correct 37.1s](benchmarks/luna-2026-12-15/ikea.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Correct | 64.8 | 111.9 | 10 | 5,270 |
+| PW | Correct | 32.2 | 37.1 | 5 | 3,291 |
+
+- **HB** Item 105.220.37, all assembled dimensions and both package figures matched. A submission reminder after the agent answered is included in the clock.
+- **PW** Item 105.220.37, all assembled dimensions and both package figures matched.
+
+</details>
+
+<details>
+<summary><strong>ESPN</strong>　·　HB Correct 73.4s　/　PW Correct 16.5s</summary>
+
+For each team, identify its top scorer with points, rebounds and assists. Calculate the difference in points.
+
+![ESPN  ·  HB Correct 73.4s  /  PW Correct 16.5s](benchmarks/luna-2026-12-15/espn.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Correct | 18.8 | 73.4 | 4 | 3,603 |
+| PW | Correct | 10.7 | 16.5 | 1 | 3,776 |
+
+- **HB** Both stat lines matched. The two leading scorers differed by three points. A submission reminder after the agent answered is included in the clock.
+- **PW** Both stat lines matched. The two leading scorers differed by three points.
+
+</details>
+
+<details>
+<summary><strong>Amazon</strong>　·　HB Access / error 96.0s　/　PW Access / error 44.2s</summary>
+
+Find two distinct single new wired USB-A mice at or below $25 or ₩35,000 each. Give model names, prices, currencies, links and the cheaper pick.
+
+![Amazon  ·  HB Access / error 96.0s  /  PW Access / error 44.2s](benchmarks/luna-2026-12-15/amazon.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Access / error | 79.4 | 96.0 | 12 | 16,829 |
+| PW | Access / error | 32.6 | 44.2 | 4 | 4,109 |
+
+Two prices and links were visible. USB-A was unverified when a human check appeared.
+
+</details>
+
+<details>
+<summary><strong>eBay</strong>　·　HB Access / error 31.1s　/　PW Access / error 14.5s</summary>
+
+Compare two used 11th-gen 8 GB Kindle Paperwhite Buy It Now listings. Give titles, links, item prices, shipping, delivered totals, currencies and the cheaper pick.
+
+![eBay  ·  HB Access / error 31.1s  /  PW Access / error 14.5s](benchmarks/luna-2026-12-15/ebay.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Access / error | 22.2 | 31.1 | 6 | 1,724 |
+| PW | Access / error | 9.8 | 14.5 | 1 | 131 |
+
+- **HB** The home page returned HTTP 403. No listings were available.
+- **PW** The home page returned an error before the listings appeared.
+
+</details>
+
+<details>
+<summary><strong>IMDb</strong>　·　HB Access / error 25.0s　/　PW Access / error 14.1s</summary>
+
+Compare Inception (2010) and Interstellar (2014) by director, runtime and IMDb user score. Add the runtimes in minutes.
+
+![IMDb  ·  HB Access / error 25.0s  /  PW Access / error 14.1s](benchmarks/luna-2026-12-15/imdb.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Access / error | 15.7 | 25.0 | 4 | 1,696 |
+| PW | Access / error | 9.1 | 14.1 | 1 | 71 |
+
+IMDb returned HTTP 403 before either movie could be checked.
+
+</details>
+
+<details>
+<summary><strong>Airbnb</strong>　·　HB Correct 156.4s　/　PW Correct 126.1s</summary>
+
+Find one Sydney stay for March 3–6, 2027 for two adults and a child. Verify guests and dates, then give the name, link and three-night price up to ₩900,000 or US$600.
+
+![Airbnb  ·  HB Correct 156.4s  /  PW Correct 126.1s](benchmarks/luna-2026-12-15/airbnb.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Correct | 146.9 | 156.4 | 27 | 25,773 |
+| PW | Correct | 118.7 | 126.1 | 18 | 10,766 |
+
+Both runs found the same Haymarket listing at ₩803,306 with the requested dates and party in the link.
+
+</details>
+
+<details>
+<summary><strong>Booking.com</strong>　·　HB Incomplete 175.6s　/　PW Incomplete 49.0s</summary>
+
+Find a Sydney room for two adults for March 3–6, 2027. Give the property name and three-night total, with evidence of free cancellation and included breakfast.
+
+![Booking.com  ·  HB Incomplete 175.6s  /  PW Incomplete 49.0s](benchmarks/luna-2026-12-15/booking-com.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Incomplete | 166.8 | 175.6 | 24 | 13,189 |
+| PW | Incomplete | 48.7 | 49.0 | 4 | 2,055 |
+
+- **HB** Dates were selected, but the city page did not confirm a qualifying room or a three-night total.
+- **PW** The input locator timed out. The agent stopped without confirming a qualifying room or price.
+
+</details>
+
+<details>
+<summary><strong>Google Flights</strong>　·　HB Incomplete 129.2s　/　PW Access / error 33.9s</summary>
+
+Find a nonstop one-way economy flight for one adult from Seoul to Tokyo on March 3, 2027. Give airline, both airport codes, local times and fare with currency.
+
+![Google Flights  ·  HB Incomplete 129.2s  /  PW Access / error 33.9s](benchmarks/luna-2026-12-15/google-flights.svg)
+
+| Tool | Result | Last response (s) | Submit / stop (s) | Commands | Est. tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HB | Incomplete | 83.7 | 129.2 | 17 | 11,124 |
+| PW | Access / error | 28.8 | 33.9 | 2 | 429 |
+
+- **HB** HB required confirmation for a calendar action. No fare was verified. The clock includes a submission reminder.
+- **PW** Google displayed a traffic check. The agent tried a second URL in the same session despite the stop instruction and saw the check again.
 
 </details>
 
