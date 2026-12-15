@@ -14,12 +14,14 @@ export interface SessionInfo {
   navigationError?: string;
   status?: number;
   network?: NavigateResult["network"];
+  earlyRead?: true;
   interstitial?: "passed" | "still";
   setupStatus?: 'ready'|'partial';
   setupError?: string;
 }
 
 export interface OpenOptions {
+  lookupFields?: string[];
   owner?: string;
   additional?: boolean;
   /** Called on the new tab before it navigates (viewport, locale). */
@@ -462,13 +464,14 @@ export class SessionStore {
     let navigationError: string | undefined;
     let status: number | undefined;
     let network: NavigateResult["network"] | undefined;
+    let earlyRead: true | undefined;
     let interstitial: SessionInfo["interstitial"];
     if (url) {
-      try { ({ status, interstitial, network } = await navigate(page, url, { allowEarlyRead: true })); }
+      try { ({ status, interstitial, network, earlyRead } = await navigate(page, url, { allowEarlyRead: true, lookupFields:options.lookupFields })); }
       catch (error: any) { navigationError = error?.message || String(error); }
     }
     if (navigationError) return { id, url: page.url(), title: "", navigationError, setupStatus:record.setupStatus, setupError:record.setupError };
-    return { id, url: page.url(), title: await page.title().catch(() => ""), status, interstitial, network, setupStatus:record.setupStatus,setupError:record.setupError };
+    return { id, url: page.url(), title: await page.title().catch(() => ""), status, interstitial, network, ...(earlyRead?{earlyRead}:{}), setupStatus:record.setupStatus,setupError:record.setupError };
   }
 
   get(id: string): Page {

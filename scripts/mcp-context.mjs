@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 // are retained. This is response shaping, never a substitute for a browser read.
 const MAX_TABS=16, MAX_AGE=90_000, MAX_DELTAS=3;
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url');
-const reads=new Set(['snapshot','list_items','read_table','read_text']);
+const reads=new Set(['snapshot','list_items','read_table','read_text','read_facts']);
 export const supportsContext=name=>reads.has(name);
 
 // A wide first snapshot can cost more in repeated keys than in element names.
@@ -37,6 +37,13 @@ function packSnapshot(result) {
 }
 
 function observation(name,result) {
+  if (name==='read_facts') {
+    const f=result.facts;
+    if (!f?.source || f.incomplete || f.loading || f.unavailable || f.next || f.comparison ||
+        f.check?.length || f.missing?.length || f.expanded?.length || !Array.isArray(f.found)) return;
+    return {field:'facts.found',rows:f.found,context:[f.source,f.heading,f.activeTab,f.found.map(r=>r.field)],
+      update:found=>({...result,facts:{...f,found}})};
+  }
   if (name==='snapshot') {
     const s=result.snapshot;
     if (!s?.url || s.blocked || s.pageState?.state!=='ready' || !s.observation?.complete ||
@@ -99,7 +106,9 @@ function compress(tab,name,args,result,view,now) {
   const {at,drop,unchanged}=changes(previous.hashes,current.hashes);
   if (!unchanged) return result;
   const delta={field:part.field,from:previous.id,unchanged,total:part.rows.length,at,drop,
-    hint:'Changes only. Apply "drop" to prior rows, then insert these at positions in "at" (1-based). Repeat with full:true to expand.'};
+    hint:at.length?'New or changed rows only. Use full:true for all rows.':
+      drop.length?'Rows removed. Use full:true for the remaining rows.':'No change. Use full:true for all rows.'};
+  if (name==='read_facts') delta.unchangedFields=part.rows.filter((_,i)=>!at.includes(i+1)).map(r=>r.field);
   if (current.refs) {
     const live=new Set(current.refs);
     const gone=previous.refs.filter(ref=>!live.has(ref));
@@ -115,9 +124,45 @@ function compress(tab,name,args,result,view,now) {
 
 export function createReadContext(clock=Date.now) {
   const tabs=new Map();
+  // Browserd serializes individual RPCs. A multi-RPC call must also keep a
+  // second request from changing its tab between steps. An open can reuse a tab.
+  const active=new Set();
   return {
     clear(){ tabs.clear(); },
     async run(name,args,rpc,runTool) {
+      const group=name==='browse' || name==='lookup' || name==='lookup_many';
+      const tab=args.sessionId;
+      const lookupKey=name==='lookup' ? digest([args.url,args.want,args.rowTerms,args.auto??true]) : undefined;
+      const shared=['session_open','session_wait','session_finish','browser_doctor'].includes(name);
+      if (group || tab || shared) {
+        for (const other of active) {
+          // Join only an identical in-flight request on this connection.
+          // A retained tab, ticket or uncertain outcome has just one owner.
+          if (lookupKey && lookupKey===other.lookupKey && other.pending) {
+            const result=await other.pending;
+            if (result?.closed===true && !result.sessionId && !result.ticket && result.ok!==false &&
+                !result.stop && !result.observationRequired) return result;
+            return {ok:false,execution:'not_started',reason:'lookup_pending_review',
+              hint:'Use the original lookup result. Do not repeat it.'};
+          }
+          if ((group || other.group) && (!tab || !other.tab || tab===other.tab))
+            return {ok:false,execution:'not_started',reason:'browse_busy',hint:'Wait for the in-flight call before using this tab.'};
+        }
+        const entry={group,tab,lookupKey};
+        active.add(entry);
+        try {
+          if (group) {
+            // A planned read must stand alone, even if it repeats a previous query.
+            if (tab) tabs.delete(tab); else if (name==='browse') tabs.clear();
+            entry.pending=runTool(name,args,rpc);
+            return await entry.pending;
+          }
+          return await this.single(name,args,rpc,runTool);
+        } finally { active.delete(entry); }
+      }
+      return this.single(name,args,rpc,runTool);
+    },
+    async single(name,args,rpc,runTool) {
       const id=args.sessionId;
       if (name==='session_finish' || name==='browser_doctor') tabs.clear();
       if (!id) return runTool(name,args,rpc);
@@ -140,7 +185,7 @@ export function createReadContext(clock=Date.now) {
         const raw=await runTool(name,args,track ? (method,params)=>rpc(method,{...params,mcpView:true,
           ...(name==='snapshot' && args.full && !args.limit?{limit:160}:{})}) : rpc);
         const {mcpView,...result}=track && raw && typeof raw==='object' && !Array.isArray(raw) ? raw : {};
-        if (!raw || raw.ok===false || raw.blocked || raw.confirmationRequired || raw.effect?.urlChanged ||
+        if (!raw || raw.ok===false || raw.error || raw.warning || raw.blocked || raw.confirmationRequired || raw.effect?.urlChanged ||
             raw.observationRequired || raw.pageState?.blocked || raw.snapshot?.blocked ||
             (raw.execution && raw.execution!=='completed')) state.history.clear();
         else if (track && mcpView && !state.overlap && state===tabs.get(id)) {

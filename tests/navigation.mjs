@@ -7,10 +7,33 @@ import { navigate } from '../src/engine/navigate.ts';
 import { navigationPreview } from '../src/runtime/navigation-preview.ts';
 import { runTool } from '../scripts/mcp-tools.mjs';
 import { BrowserDaemon } from '../src/browserd/server.ts';
+import { watchLoadPopups } from '../src/browserd/popup-watch.ts';
 import { detectBlock } from '../src/engine/page-state.ts';
 
 const article = '<p>' + 'A fully rendered paragraph on a local page. '.repeat(8) + '</p>';
 const table = '<table>' + '<tr><td>Visible result for the current query</td></tr>'.repeat(12) + '</table>';
+
+test('stopping a popup watch cancels a pending timer but joins an active dismissal',async t=>{
+  const idle=watchLoadPopups(async()=>assert.fail('poll after stop'),60000,30000);
+  const guard=new Promise((_,reject)=>{
+    const timer=setTimeout(()=>reject(Error('waiting for the polling interval')),1000);
+    t.after(()=>clearTimeout(timer));
+  });
+  await Promise.race([idle.stop(),guard]);
+  let release,start;
+  const started=new Promise(resolve=>{start=resolve});
+  const action=new Promise(resolve=>{release=resolve});
+  const busy=watchLoadPopups(async()=>{start();return action},5000,1);
+  await started;
+  let stopped=false;
+  const stopping=busy.stop().then(()=>{stopped=true});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(stopped,false);
+  release(['dismissed']);
+  await stopping;
+  await busy.stop();
+  assert.deepEqual(busy.log,['dismissed']);
+});
 
 test('adaptive reading in Chrome', async t => {
   const browser = await chromium.launch(browserOptions());

@@ -1,5 +1,7 @@
 import { Practice, patternsFor, transferHints, learningReport } from "../runtime/practice";
 import { navigationPreview } from "../runtime/navigation-preview";
+import { resolveFields } from "../engine/decision";
+import { watchLoadPopups } from "./popup-watch";
 import { compactFactPreview, readFacts, supplementFacts } from "../runtime/wanted-facts";
 import { RepeatGuard } from "../engine/repeat-guard";
 import { knowledgeHome } from "../runtime/knowledge-home";
@@ -55,9 +57,8 @@ import { hostMatches } from "../utils/glob";
 import { dismissAnnoyances, analyzeForms, compareSnapshots, sniffApi, waitForIdle, scrollPage, waitForElement, listItems } from "../runtime/discovery-tools";
 
 // A page-load popup watch stops at the first of these: from then on a new dialog may be the agent's own doing.
-const USER_ACTIONS = new Set(["page.attachFiles", "page.fillTravel", "page.selectDates", "page.click", "page.hover", "page.fill", "page.select", "page.press", "page.scroll", "page.evaluate",
+const USER_ACTIONS = new Set(["page.resolveFields", "page.attachFiles", "page.fillTravel", "page.selectDates", "page.click", "page.hover", "page.fill", "page.select", "page.press", "page.scroll", "page.evaluate",
   "page.dismissAnnoyances", "batch.run", "action.run", "overview.run", "session.close"]);
-const LOAD_POPUP_WATCH_MS = 8000;
 
 async function readJson(req: http.IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
@@ -144,6 +145,8 @@ class ProfileWorker {
     const result = await this.dispatch(method, params);
     if (method === "session.close" || method === "session.open") this.queue.changed();
     await this.afterLoadPopups(method, params, result);
+    if (method==="session.open" && params.panelRead===true && !result?.earlyRead && result?.id && this.sessions?.has(result.id))
+      result.panelScope=referencesFor(this.sessions.get(result.id)).observationScope;
     if (params.preview === true && result && !params.frame && result.ok !== false) {
       const id = method === "session.open" ? result.id : params.sessionId;
       const navigation = method === "session.open" || method === "page.goto" ? result :
@@ -162,6 +165,11 @@ class ProfileWorker {
         const focus=params.focus ?? (result.facts?.missing?.length ? result.facts.missing : undefined);
         const preview = await navigationPreview(this.sessions.get(id), navigation, focus,false,!!result.facts && !params.focus);
         if (preview) result.preview = preview;
+      } else if (method==="page.click" && current?.url && !result.preview && result.facts?.missing?.length &&
+          current.observed && (current.targetChanged?.selected?.after || current.targetChanged?.expanded?.after) &&
+          id && this.sessions?.has(id)) {
+        const excerpts=await navigationPreview(this.sessions.get(id),current,result.facts.missing,false,true,true);
+        if (excerpts) result.preview=excerpts;
       } else if (method === "page.click" && !result.preview && result.execution === "completed" &&
           result.effect?.urlChanged === false && !result.effect.newSessions?.length &&
           (result.effect.page?.interactiveDelta > 0 || result.effect.page?.appeared?.length) && id && this.sessions?.has(id)) {
@@ -177,6 +185,19 @@ class ProfileWorker {
           result.preview = preview;
           if (result.submitted === "unconfirmed")
             result.warning = "Enter was pressed. Matching links are visible in this tab. Check these candidates before taking another action. Submission remains unconfirmed.";
+        }
+      }
+    }
+    if (result.preview?.fields?.length && result.ok!==false && !result.blocked && !result.observationRequired &&
+        !params.frame && !params.panelRead && !params.additional) {
+      const id=method==='session.open'?result.id:params.sessionId;
+      if (id && this.sessions?.has(id)) {
+        const tab=this.sessions.get(id);
+        const refs=referencesFor(tab);
+        for (const field of result.preview.fields.slice(0,3)) {
+          if (!field.locator || tab.url()!==(result.effect?.url||result.url)) continue;
+          const ref=await refs.fieldRef(field).catch(()=>undefined);
+          if (ref) field.ref=ref;
         }
       }
     }
@@ -234,7 +255,7 @@ class ProfileWorker {
       return this.dispatchOnPage(method, params, page);
     const guard = this.guards.get(id) || new RepeatGuard();
     this.guards.set(id, guard);
-    const scope = params.mcpView && ["page.snapshot","page.list","page.table","page.extract"].includes(method)
+    const scope = params.mcpView && ["page.snapshot","page.list","page.table","page.extract","page.facts"].includes(method)
       ? referencesFor(page).observationScope : undefined;
     const prevented = guard.before(method, params, url);
     const started = Date.now();
@@ -297,7 +318,7 @@ class ProfileWorker {
     if (method === "session.close") { this.loadPopupWatch.delete(sessionId); return; }
     const loaded = method === "session.open" ? Boolean(params.url) && !result.navigationError
       : ["page.goto", "page.back", "page.forward"].includes(method) && result.ok !== false;
-    if (!loaded || result.blocked || [403,429,503].includes(result.status)) {
+    if (!loaded || result.earlyRead || result.blocked || [403,429,503].includes(result.status)) {
       const watch = this.loadPopupWatch.get(sessionId);
       if (watch?.log.length) result.autoDismissed = watch.log.splice(0);
       return;
@@ -308,18 +329,12 @@ class ProfileWorker {
     await this.loadPopupWatch.get(sessionId)?.stop();
     const first = await dismissAnnoyances(page, { fast: true }).catch(() => null);
     if (first?.actions.length) result.autoDismissed = first.actions;
-    const log: string[] = [];
-    let active = true;
-    const until = Date.now() + LOAD_POPUP_WATCH_MS;
-    const running = (async () => {
-      while (active && Date.now() < until && !page.isClosed()) {
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        if (!active || page.isClosed()) break;
-        const later = await dismissAnnoyances(page, { fast: true }).catch(() => null);
-        if (later?.actions.length) log.push(...later.actions);
-      }
-    })();
-    this.loadPopupWatch.set(sessionId, { log, stop: async () => { active = false; await running; } });
+    const watch=watchLoadPopups(async()=>{
+      if (page.isClosed()) return;
+      const later=await dismissAnnoyances(page, {fast:true}).catch(()=>null);
+      return later?.actions || [];
+    });
+    this.loadPopupWatch.set(sessionId,watch);
   }
 
   // Which site memories a session has already been shown, so a site's notes appear once per session.
@@ -642,6 +657,8 @@ class ProfileWorker {
       }
       const opened: any = await this.store().open(params.url, {
         owner: params.owner, additional: params.additional,
+        lookupFields:params.panelRead===true && params.additional===true && params.expand===false &&
+          params.preview===true && !params.resumeTicket ? params.want : undefined,
         ...(isolatedContext ? { context: isolatedContext, idPrefix: "iso" } : {}),
         prepare: async (p) => {
           recordPageData(p);
@@ -710,6 +727,16 @@ class ProfileWorker {
       const prior = params.preview && params.ref && !params.frame ? referencesFor(page).metadata(params.ref) : undefined;
       if (kind === "fill" && !this.knowledge.learningDisabled) rememberTyped(params.sessionId, params.value);
       const result = await executePrimitive(page, kind, params);
+      // Some autocomplete menus expose buttons or links rather than ARIA
+      // options. Reuse the observed change and pin just the new, named hits.
+      if (kind==='fill' && params.preview && !params.frame && !params.submit && !params.observe &&
+          result.ok && result.valueMatches && result.value===params.value && !result.preview &&
+          result.effect?.pageState?.state==='ready' && !result.effect.blocked && !result.effect.urlChanged &&
+          !result.effect.newSessions?.length && result.effect.targetChanged?.expanded?.after===true &&
+          result.effect.page?.appeared?.length && page.url()===urlBefore) {
+        const choices=await newSearchChoices(page,urlBefore,params.value,result.effect.page.appeared).catch(()=>undefined);
+        if (choices?.length) result.preview={partial:true,choices,hint:'Click the matching ref only after checking its label.'};
+      }
       if (params.preview && !params.frame && !params.observe && result.execution === "not_started" &&
           (result.reason === "stale_ref" || result.reason === "no_match") && !result.blocked && page.url() === urlBefore) {
         const label = prior?.name || prior?.label || prior?.placeholder ||
@@ -837,6 +864,10 @@ class ProfileWorker {
       }
       return res;
     }
+    if (method === "page.resolveFields") {
+      if (!page || params.frame) throw new Error("A top-level sessionId is required");
+      return resolveFields(page,params);
+    }
     if (method === "page.facts") {
       if (!page) throw new Error("sessionId required");
       return {facts:await readFacts(page,params)};
@@ -864,12 +895,25 @@ class ProfileWorker {
       if (!page) throw new Error("sessionId required");
       const opts = { query: params.query, index: params.index, offset: params.offset, limit: params.limit, where: params.where, rowTerms: params.rowTerms, columns: params.columns, links: Boolean(params.links), maxChars: params.maxChars };
       // Grids are often filled a moment after the page reports ready: look again briefly before saying none.
+      const onePage = typeof params.lookupUrl === 'string' && !params.frame;
+      if (onePage && page.url()!==params.lookupUrl) return {ok:false,reason:'document_changed'};
       let table: any = await readTable(page, opts);
+      // Layout tables often put the title and its metadata in separate rows.
+      // For a one-shot lookup the tab is about to close. Include a bounded
+      // visible excerpt when a row filter would discard that context.
+      if (onePage && (!table.returned || /^(col\d+\t)*col\d+(?:\n|$)/.test(table.tsv))) {
+        const state=await inspectPageState(page);
+        if (state.state==='ready') {
+          const preview=await navigationPreview(page,{url:params.lookupUrl,pageState:state},undefined,false,true);
+          if (preview?.text) table.preview={partial:true,text:preview.text};
+        }
+      }
       for (const delay of [150, 350, 750, 1500]) {
-        if (table?.found !== false || table.reason !== "no_table" || params.offset > 0) break;
+        if (table?.found !== false || table.reason !== "no_table" || params.offset > 0 || table.preview) break;
         await page.waitForTimeout(delay);
         table = await readTable(page, opts);
       }
+      if (onePage && page.url()!==params.lookupUrl) return {ok:false,reason:'document_changed'};
       await recordLearningEvent(this.knowledge, page, params.sessionId, "extract", { read: "table", query: params.query }).catch(() => {});
       return table;
     }
@@ -1170,6 +1214,26 @@ class ProfileWorker {
 
 /** A live search may update links without navigating. Only observe. Never repeat Enter,
  * pick a result automatically, or treat a matching suggestion as proof of submission. */
+async function newSearchChoices(page: Page,url:string,query:string,appeared:string[]) {
+  const key=query.trim().toLowerCase();
+  if (key.length<2 || key.length>80 || !appeared.some(s=>s.toLowerCase().includes(key))) return;
+  const search=await page.evaluate(()=>{
+    const el=document.activeElement;
+    return el instanceof HTMLInputElement && ['text','search'].includes(el.type) &&
+      ['','on','off'].includes(el.autocomplete) && el.getAttribute('aria-expanded')==='true' &&
+      (el.matches('input[type=search],[role=searchbox],[role=combobox]') ||
+        /search|검색/i.test(el.placeholder+' '+el.getAttribute('aria-label'))) &&
+      !document.querySelector('input[type=password],input[autocomplete*="cc-"],input[autocomplete="one-time-code"]');
+  });
+  if (!search) return;
+  const snap=await captureSnapshot(page,{query,limit:16,waitMs:0,references:referencesFor(page)});
+  if (snap.url!==url || page.url()!==url || snap.blocked || snap.pageState?.state!=='ready' || !snap.observation?.complete) return;
+  const choices=snap.elements.filter(e=>e.ref && !e.disabled && !e.nameTruncated &&
+    (e.role==='button' || e.role==='link') && e.name && appeared.includes(e.name) && e.name.toLowerCase().includes(key));
+  return choices.filter(e=>choices.filter(o=>o.name===e.name).length===1).slice(0,5)
+    .map(e=>({ref:e.ref,role:e.role,label:e.name}));
+}
+
 async function inlineResults(page: import('playwright').Page, url: string, query: string) {
   if (!query || query.trim().length < 2 || query.length > 120 || page.url() !== url) return;
   const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu);

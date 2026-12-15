@@ -3,6 +3,8 @@
  * checks are performed by the existing authenticated BrowserDaemon RPC.
  */
 import {supportsContext} from './mcp-context.mjs';
+import {organizePanels} from './mcp-panels.mjs';
+import {browseSteps,validateBrowse,runBrowse} from './mcp-browse.mjs';
 const S = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const B = (description) => ({ type: 'boolean', description });
 const N = (description, minimum = 1, maximum = 50) => ({ type: 'integer', minimum, maximum, description });
@@ -22,8 +24,8 @@ const frame = S('Optional: work inside this frame (iframe). Use the exact frame 
 const selector = S('Unique CSS selector of a scrollable results container. Omit for the document.');
 const target = { locator, ref, nth, within, frame };
 const preview = B('Include a short first read when available (default true). Set false for navigation only.');
-const want={type:['array','string'],items:{type:'string',minLength:1,maxLength:80},minItems:1,maxItems:8,
-  description:'For fact lookups, supply 1–8 short labels or row names from this request as an array. Only found is directly paired. May open one matching native details panel.'};
+const want={type:['array','string'],items:{type:'string',minLength:1,maxLength:80},minItems:1,maxItems:16,
+  description:'For fact lookups, supply 1–16 short labels or row names from this request as an array. Only found is directly paired. May open one matching native details panel.'};
 const expand=B('Set false to keep all disclosure panels closed during want.');
 const fieldsOf=v=>[...new Set((typeof v==='string'?v.split(/[,，;\n]/):v).map(s=>typeof s==='string'?s.trim():s))];
 const factArgs=v=>v.want===undefined?{}:{want:fieldsOf(v.want),...(v.expand===undefined?{}:{expand:v.expand})};
@@ -35,11 +37,19 @@ const confirmation = B('Set true ONLY after the user explicitly approved this ex
 const targetMessage = 'Provide exactly one of locator or ref, never both. Ambiguous targets are rejected with candidates; narrow with nth or within, or take a new snapshot.';
 
 export const TOOLS = [
-  tool('session_open', 'Start here. Pass url and, for a fact lookup, want with the fields and row names from the request. Omit diagnostics. Read facts and preview before another call. If queued use session_wait. Finish with session_finish.', {url:S('HTTP(S) task URL.'),want,focus,preview,expand, profile:S('Exact managed profile name or directory.'), additional:B('Only for a second site that must remain open concurrently.'), locale: S('Optional locale, e.g. ko-KR.'), viewport: S('Optional viewport, e.g. 1440x900.'), isolated: B('Run in a separate Chrome (at most one extra) that starts with a copy of the main login. For work that must not share the main browser (heavy pages, risky flows). Sign-ins made there are not kept, and some sites end the other login when one account is used in two browsers.') }, ['url']),
+  tool('lookup','Read a page, including detail panels and comparison tabs. For variants prefix each field with its tab name. Use rowTerms only for literal table rows. Reuse sessionId if closed:false.',{
+    url:S('HTTP(S) task URL.'),want:{...want,description:'1–16 field labels from the question, in the language of the page.'},
+    rowTerms:{...rowTerms,description:'Table only. Array of literal row names.'},
+    auto:B('Set false to wait for DOMContentLoaded and skip opening informational panels.'),
+  },['url']),
+  tool('session_open', 'Interactive tab. Pass url and, for a fact lookup, want with the fields and row names from the request. Omit diagnostics. Read facts and preview before another call. If queued use session_wait. Finish with session_finish.', {url:S('HTTP(S) task URL.'),want,focus,preview,expand, profile:S('Exact managed profile name or directory.'), additional:B('Only for a second site that must remain open concurrently.'), locale: S('Optional locale, e.g. ko-KR.'), viewport: S('Optional viewport, e.g. 1440x900.'), isolated: B('Run in a separate Chrome (at most one extra) that starts with a copy of the main login. For work that must not share the main browser (heavy pages, risky flows). Sign-ins made there are not kept, and some sites end the other login when one account is used in two browsers.') }, ['url']),
+  tool('browse','Do known steps in one call. Pass url to open or sessionId to reuse a tab. Use steps with op and inline arguments. Stop for decisions. Each step uses normal checks. No approvals or automatic retries.', {url:S('HTTP(S) start URL. Omit for an open tab.'),sessionId,steps:browseSteps},['steps']),
   tool('navigate', 'Reuse this tab. Include want for requested fields or focus for passages and links.', {sessionId,url:S('HTTP(S) URL to load.'),want,focus,preview,expand}, ['sessionId','url']),
+  tool('lookup_many','Compare the same fields across 2–4 observed URLs. Stops on a blocked or unfinished page. Results follow input order.',{
+    urls:{type:'array',minItems:2,maxItems:4,items:{type:'string'}},want,auto:B('Open matching informational panels.')},['urls','want']),
   tool('read_facts','Use only on an already open page for fields still missing from the preview. Supply sessionId and want. No new navigation.',{sessionId,want,expand},['sessionId','want']),
   tool('session_wait', 'Wait up to 15 seconds for the queued profile. When your turn arrives, open the original URL once and return sessionId. If still queued use the same ticket again.', {ticket:S('Ticket from session_open.')}, ['ticket']),
-  tool('session_finish', 'End this task with {} (no sessionId). Close its tabs and popups on every profile. Call before returning the final answer.', {}, []),
+  tool('session_finish', 'Close this task’s interactive tabs and popups with {}. Skip after lookup.', {}, []),
   tool('session_list', 'List existing tabs when looking for an open session. Skip for a new URL.', {}, [], true),
   tool('browser_profiles', 'Only for choosing a non-default profile. Otherwise open the task URL directly.', {}, [], true),
   tool('browser_status', 'Diagnostics or explicit status requests only. For a URL start with session_open.', {}, [], true),
@@ -82,7 +92,7 @@ export const TOOLS = [
   }, ['sessionId','start']),
   tool('verify', 'Read-only assertions for the current page, returning APPLIED/NOT_APPLIED/UNKNOWN.', {sessionId, frame, input:O('{"checks":[...]} with at most 20 checks. For delayed results add waitMs (100–15000) and optionally stableMs (0–5000, less than waitMs) inside input to require repeated passing observations. To cross-check one displayed total against observed item amounts in minor units use {"type":"total","target":{"locator":{"css":".total"}},"currency":"KRW","parts":[{"minor":1000,"quantity":2},{"minor":500}]}. URL query: {"type":"url_param","name":"checkin","expected":"2026-12-10"}. Element: {"type":"element","target":{"locator":{...}} or {"ref":"e27"},"read":"text|value|attribute|checked|selected","op":"equals|contains|exists","expected":"..."} (attribute reads also need "attribute"; exists takes no expected; locator targets may add nth/within).')}, ['sessionId','input'], true),
   tool('click', 'Click a uniquely identified current element. '+targetMessage, {sessionId,...target,preview,focus,want,expand, confirmed:confirmation}, ['sessionId']),
-  tool('fill', 'Fill one input, verify readback; submit is false by default. '+targetMessage, {sessionId,...target,preview,focus, value:S('Text to enter.'), submit:B('Submit with Enter after readback.'),confirmed:confirmation}, ['sessionId','value']),
+  tool('fill', 'Fill one input and verify. For suggestions use a matching preview.options[] as click locator. '+targetMessage, {sessionId,...target,preview,focus, value:S('Text to enter.'), submit:B('Submit with Enter after readback. Default false.'),confirmed:confirmation}, ['sessionId','value']),
   tool('select', 'Select one native/custom option. '+targetMessage, {sessionId,...target, option:S('Visible option label.')}, ['sessionId','option']),
   tool('press', 'Press a key on current focus or a given target; Enter can submit. '+targetMessage, {sessionId,...target,preview,focus,key:S('Playwright key, e.g. Enter or Escape.'),confirmed:confirmation}, ['sessionId','key']),
   tool('site_identify', 'Identify the site of the current page and its known capabilities.', {sessionId}, ['sessionId'], true),
@@ -138,6 +148,7 @@ export function validateToolInput(name, value) {
     if (s.type==='integer' && (v<s.minimum || v>s.maximum)) throw new Error('Out of range: '+key+' must be '+s.minimum+' to '+s.maximum);
     if (s.enum && !s.enum.includes(v)) throw new Error('Invalid value for '+key+': expected one of '+s.enum.join(', '));
   }
+  if (name==='browse') validateBrowse(value,validateToolInput);
   if (name==='attach_files' && (!/^@?e\d+$/.test(value.ref) || !value.files.length || value.files.length>100 ||
       value.files.some(file=>typeof file!=='string' || !file.trim()))) throw new Error('Invalid file attachment arguments');
   if (name==='read_text' && value.queries!==undefined) {
@@ -158,7 +169,13 @@ export function validateToolInput(name, value) {
     if (b && !/^@?e\d+$/.test(value.ref))throw new Error('Invalid element ref');
     if (!a && (value.nth!==undefined || value.within!==undefined)) throw new Error('nth and within require a locator');
   }
-  if ((name==='session_open'||name==='navigate') && !/^https?:\/\//i.test(value.url)) throw new Error('Only HTTP(S) navigation is accepted');
+  if (name==='lookup_many') {
+    const urls=value.urls;
+    if (urls.length<2 || urls.length>4 || urls.some(url=>typeof url!=='string'||!/^https?:\/\//i.test(url)||!URL.canParse(url)))
+      throw new Error('Supply 2–4 distinct HTTP(S) URLs.');
+    if (new Set(urls.map(url=>new URL(url).href)).size!==urls.length) throw new Error('Duplicate URL');
+  }
+  if (['lookup','session_open','navigate'].includes(name) && !/^https?:\/\//i.test(value.url)) throw new Error('Only HTTP(S) navigation is accepted');
   if (name==='wait_for' && (value.text===undefined)===(value.css===undefined)) throw new Error('Provide exactly one of text or css');
   if (name==='read_text' && (value.read==='attribute' || value.attribute!==undefined)) {
     if (!value.attribute?.trim()) throw new Error('read attribute requires attribute');
@@ -169,8 +186,8 @@ export function validateToolInput(name, value) {
   if (value.want!==undefined) {
     if (value.preview===false || value.frame!==undefined) throw new Error('Use want with the main document and preview enabled.');
     const fields=fieldsOf(value.want);
-    if (!fields.length || fields.length>8 || fields.some(s=>typeof s!=='string'||!s||s.length>80))
-      throw new Error('Use want with 1 to 8 non-empty labels from the current question, at most 80 characters each. No request was sent.');
+    if (!fields.length || fields.length>want.maxItems || fields.some(s=>typeof s!=='string'||!s||s.length>80))
+      throw new Error('Use want with 1 to '+want.maxItems+' non-empty labels, at most 80 characters each. For comparisons group repeated fields by row. No request was sent.');
   }
   for (const key of ['focus','rowTerms','queries']) {
     const values=value[key];
@@ -224,8 +241,138 @@ export function toMcpDialect(value, trimUrls = false, depth = 0) {
 }
 const rpc = (call,method,params) => call(method,params);
 
+// A lookup owns a temporary tab, never the current task's primary tab. Keep
+// failures, access limits and provenance visible even when the tab is gone.
+async function lookup({url,want,rowTerms,auto=true},call) {
+  const {panelScope,...opened}=await runTool('session_open',{url,additional:true,
+    ...(rowTerms ? {preview:false} : want ? {want,expand:false} : {})},
+    (method,params)=>call(method,auto && want ? {...params,panelRead:true} : params));
+  if (opened?.ticket) return {...opened,next:'Use session_wait with the ticket. This queued tab needs session_finish after use.'};
+  if (!opened?.sessionId || opened.reused) return opened;
+  const {sessionId,id,durationMs,requestId,profile,setupStatus,network,pageState,preview,facts,...rest}=opened;
+  let result,close,continuation,keep=false;
+  try {
+    if (opened.ok===false || opened.navigationError || opened.blocked || opened.observationRequired ||
+        opened.interstitial==='still' || (opened.status>=400 && opened.interstitial!=='passed') ||
+        (pageState?.state && pageState.state!=='ready') || setupStatus==='partial' ||
+        facts?.loading || facts?.unavailable) {
+      result={...rest,ok:false,setupStatus,pageState,facts,requestId};
+      if (opened.blocked || pageState?.blocked || opened.interstitial==='still') {
+        result.hint='Stop. Access is restricted. Report the block without another lookup.';
+        result.observationRequired=true;
+      }
+    } else if (rowTerms) {
+      const {preview:excerpt,...table}=await runTool('read_table',{sessionId,rowTerms,limit:Math.max(12,rowTerms.length)},
+        (method,params)=>call(method,{...params,lookupUrl:opened.url||url}));
+      result={...rest,...(excerpt?{preview:excerpt}:{}),table};
+      if (table.ok===false || (!table.found && !excerpt)) Object.assign(result,{ok:false,reason:table.reason||'table_unavailable'});
+      // Agents may supply both field names and guessed row names. On a
+      // clean miss, inspect the visible fields in this document only.
+      if (want && !table.returned && !table.next && table.ok!==false && !table.blocked && !table.error &&
+          (table.found || table.reason==='no_table')) {
+        const read=await runTool('read_facts',{sessionId,want,expand:false},call);
+        const fields=read?.facts;
+        if (fields?.source===(opened.url||url) && !fields.loading && !fields.unavailable &&
+            (fields.found?.length || fields.check?.length)) {
+          result={...rest,...(excerpt?{preview:excerpt}:{}),facts:fields};
+          continuation=fields.next;
+        }
+      }
+    } else {
+      result={...rest};
+      if (facts) {
+        const {source,heading,next,otherPanel,hint,...evidence}=facts;
+        continuation=next;
+        if (source && source!==rest.url) evidence.source=source;
+        if (heading && heading!==rest.title) evidence.heading=heading;
+        if (evidence.found?.length || evidence.check?.length || evidence.incomplete || !preview?.text)
+          result.facts=evidence;
+      }
+      if (!facts && !preview) {
+        const placeholder=/^loading\s+(?:https?:\/\/|[.…])/i.test(opened.title||'');
+        Object.assign(result,{ok:false,reason:placeholder?'loading_placeholder':'no_readable_preview',
+          ...(placeholder?{hint:'No readable document arrived. Do not follow a URL from the loading title or repeat this lookup.'}:{})});
+      }
+      if (preview) {
+        const {text,matches,links,fullVisibleText,partial}=preview;
+        result.preview={matches,text,links,fullVisibleText,partial};
+        if (!continuation && matches?.length && facts?.missing?.length)
+          result.hint='Missing means no direct pair. Check the excerpts for the answer and its conditions before another call.';
+      }
+    }
+    const step=continuation || result.table?.next;
+    if (step?.tool==='click' && step.locator && !result.facts?.incomplete && result.ok!==false &&
+        !result.table?.blocked && !result.table?.error && (result.facts || result.table)) {
+      if (auto && want && continuation && panelScope && opened.url && new URL(opened.url).origin===new URL(url).origin) {
+        let read;
+        try {
+          read=await call('page.resolveFields',{sessionId,panelScope,url:opened.url,want:fieldsOf(want),
+            expected:step.locator,heading:facts?.heading||result.facts.heading,activeTab:result.facts.activeTab});
+        } catch {
+          read={reason:'panel_interrupted',execution:'outcome_unknown'};
+        }
+        const {next,otherPanel,hint,...initial}=result.facts;
+        result.facts=initial;
+        if (read?.panels?.length) organizePanels(result,read.panels);
+        if (read?.ok===true && result.panels?.length && !read.observationRequired) {
+          result.hint='Use the excerpts for each view. Check numbers, units and notes. Re-read only for unresolved fields.';
+        } else {
+          keep=true;
+          const {panels,...stop}=read||{reason:'panel_interrupted',execution:'outcome_unknown'};
+          const manual=stop.reason==='manual_panel' && stop.execution==='not_started' && !panels?.length;
+          if (manual) initial.next=continuation;
+          return {...result,sessionId,closed:false,stop,hint:manual?
+            'Check facts.next before a manual click. Close this tab with session_close.':
+            'Check the current state before continuing. Never replay an uncertain click. Close this tab with session_close.'};
+        }
+      } else {
+        if (continuation) result.facts.next=continuation;
+        result.sessionId=sessionId;
+        result.closed=false;
+        keep=true;
+        result.hint='Check '+(continuation?'facts.next':'table.next')+'. If relevant, click with this sessionId, locator and want. Finish with session_close on this tab.';
+        return result;
+      }
+    }
+  } finally {
+    if (!keep) {
+      try { close=await runTool('session_close',{sessionId},call); }
+      catch (e) { close={ok:false,execution:'outcome_unknown',error:String(e.message||e)}; }
+    }
+  }
+  if (!close?.closed || close.ok===false)
+    return {...result,closed:false,sessionId,cleanup:close,hint:'Check session_list before further cleanup.'};
+  return {...result,closed:true,...(close.siteMemory?{siteMemory:close.siteMemory}:{})};
+}
+
 /** runTool returns the daemon result, not a synthesized claim of task success. */
 export async function runTool(name,args,call) {
+  if (name==='lookup_many') {
+    validateToolInput(name,args);
+    const results=[];
+    for (const url of args.urls) {
+      if (JSON.stringify(results).length>10000)
+        return {ok:false,execution:'partial',reason:'output_budget',stoppedAt:results.length+1,results};
+      let page;
+      try { page=await lookup({url,want:args.want,auto:args.auto},call); }
+      catch (err) { page={url,ok:false,execution:'outcome_unknown',error:String(err.message||err)}; }
+      results.push(page);
+      if (!page?.closed || page.ok===false || page.blocked || page.stop || page.error || page.observationRequired ||
+          page.ticket || page.navigationError || page.warning || page.suspended || page.confirmationRequired ||
+          (page.execution && page.execution!=='completed'))
+        return {ok:false,execution:page?.execution==='outcome_unknown'?'outcome_unknown':'partial',
+          reason:'review_page',stoppedAt:results.length,results,hint:'Inspect the last result. Do not replay the batch.'};
+    }
+    return {ok:true,execution:'completed',results};
+  }
+  if (name==='lookup') {
+    validateToolInput(name,args);
+    return lookup(args,call);
+  }
+  if (name==='browse') {
+    validateToolInput(name,args);
+    return runBrowse(args,(op,input)=>runTool(op,input,call));
+  }
   return shapeForMcp(name, args, toMcpDialect(await runDaemonTool(name,args,call), name==='browser_status'||name==='session_list'));
 }
 

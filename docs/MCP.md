@@ -51,11 +51,77 @@ For Claude Desktop or Cursor, add a local stdio MCP server entry and replace the
 
 On Windows, use a full path such as `C:\\work\\hyper-browsing\\bin\\hyper-browsing.mjs` (JSON strings require doubled backslashes). The MCP settings location differs by client; use its current "Add MCP server" interface.
 
+## Choose the first call
+
+For a search, filter or click, start with `session_open`. Use `lookup` for a self-contained read. A field's optional `scope` distinguishes a header or navigation search from a control linked to a table. Check the result after filling. A matching input value alone does not confirm a filter was applied.
+
+For a paged grid, `table.totalRows` and `matchedRows` refer to rendered data. Check `table.status` for a visible, linked description of the filtered count. A grid's `ariaRowCount` may include headers. If the total is unclear, report the observed range.
+
+## Read one page
+
+For several pages with the same fields use `lookup_many` with `urls` (2–4 observed HTTP URLs) and `want`. It reads in order and stops at access limits, failed cleanup, a retained tab, or the output budget. Inspect `results` and the one-based `stoppedAt` before continuing. Never repeat completed steps.
+
+In interactive sessions a unique input in `preview.fields` may have a short `ref`. Use it with `fill` and the same session ID. A replaced input requires a fresh observation. Repeated successful `read_facts` calls can omit unchanged pairs and list their names in `delta.unchangedFields`. Use `full:true` for the current answer in isolation. In `facts.check`, `also` groups fields sharing the same comparison evidence. Keep the column and section headings when interpreting values.
+
+Send the fields on the first call for comparisons, even on long articles. A lookup with at least two requested fields may report `earlyRead:true` when the HTML has been parsed and a document already contains the requested table or definition-list evidence. It does not interact with the page in this mode. A late script could still change an unmarked value. Set `auto:false` to wait for DOMContentLoaded and skip automatic panel interactions. Interactive tabs always use normal navigation.
+
+In a comparison, `mentioned_in_comparison` points to a column containing the requested phrase. Verify the entire cell and its row heading. A mention alone does not establish a value.
+
+Identical `lookup` requests that overlap on one MCP connection can share a successful result if the temporary tab has already closed by the time the result is delivered. A new request after completion reads the page again. A retained tab or uncertain result belongs to the original caller.
+
+Call `lookup` with `url` for a short text preview. Add `want` as an array of field names for a targeted read, or pass `rowTerms` as an array of names for a table. Table mode takes precedence and returns matching rows with their original headers. A clean table miss can fall back to `want`. Verify the evidence before answering. A preview may cover only part of the document.
+
+For a comparison, prefix each field with its tab name, as in `{"url":"https://example.org/specs","want":["Model A weight","Model B weight"]}`. A targeted lookup can switch to an explicitly requested tab or expand an informational section when a missing field points to one clear control. It checks each change before reading again. The initial `facts` and `preview` stay separate from subsequent `panels` in visit order. Read the excerpts as evidence and verify units. A closed tab does not establish that every field was found.
+
+This is a local decision loop with no extra model call. It permits up to three panel interactions per lookup and stops starting new ones after eight seconds or 6,000 characters of collected panel data. The last action may finish beyond those thresholds. Set `auto:false` to read only the current view. Plain links, table suggestions and form controls require manual review. If `stop` is present, inspect the retained session before continuing. Never replay a click with uncertain outcome.
+
+For layouts without named columns, also check `preview.text`. Some pages put an item's details on a separate row. When no table matches, a partial preview may still provide useful text. Check that the displayed names, values and units belong together.
+
+The tool uses a separate temporary tab in the default profile. A result with `closed: true` needs no cleanup. Existing interactive tabs stay open. If the result includes a queue ticket, use `session_wait` and finish that session explicitly. Use `session_open` from the outset when you need a particular profile, navigation or interaction.
+
+If `closed` is false and `facts.next` or `table.next` points to a relevant disclosure, the temporary tab stays available. Reuse its `sessionId` with `click` and the supplied `locator` and optional `want`. The control is a suggestion. A missing row does not establish that an item is unavailable. Finish with `session_close` for this tab. If cleanup failed, inspect the returned error before continuing.
+
+When search suggestions appear as buttons or links, `fill` may return `preview.choices` with fresh references. Verify the label and pass the matching `ref` to `click`. The tool does not automatically choose a result.
+
+## Run known steps in one client turn
+
+Use `browse` when you already know the controls or the read you need after opening a page. It takes either a starting `url` or a live `sessionId`. Send one to eight steps with the tool name in `op` and its arguments alongside it. The server runs them in order on one tab. Browser operations still take time, but the agent does not need to read a response and plan another call between steps.
+
+Open and filter a table in one call.
+
+```json
+{"url":"https://example.org/standings","steps":[{"op":"read_table","rowTerms":["North","South"],"links":true}]}
+```
+
+Compare two states of an open page using a control already seen in the UI.
+
+```json
+{
+  "sessionId":"current-tab",
+  "steps":[
+    {"op":"read_text","queries":["Weight","Resolution"]},
+    {"op":"click","locator":{"role":"tab","name":"Large","exact":true}},
+    {"op":"wait_for","text":"Large model specs"},
+    {"op":"read_text","queries":["Weight","Resolution"]}
+  ]
+}
+```
+
+Available operations are `read_text`, `read_table`, `list_items`, `read_facts`, `snapshot`, `run_script` (existing read-only checks), `click`, `fill`, `select`, targeted `press` and `wait_for`. Omit `sessionId`, `frame`, `full` and `confirmed` inside steps. Use individual calls for frames, approvals, travel forms, custom profiles and decisions that require new evidence.
+
+The opening preview and redundant intermediate action previews are skipped. Ask for `preview: true`, `want` or `focus` on compatible actions if needed. By default a step returns up to 12 table rows or controls, or 6 list items. The runner stops before the next step after 30 seconds or 12,000 characters of step results. An in-flight operation can exceed these soft limits.
+
+Check `results` in order. A stop preserves completed steps and returns `reason`, `detail` and a one-based `stoppedAt` (0 for opening). A changed destination requires review before further input. There is no rollback. Inspect the live tab before continuing and never replay an uncertain action. For a queued open, call `session_wait` with the ticket, check the page, then send only the unstarted steps with the returned session ID. End the task with `session_finish({})`.
+
 ## Ask for several fields at once
+
+Use row names or short labels in `want`. If a request combines a row name with a column label, `facts.check` can show the whole matching row. A second field from that row may point to the first with `sameEvidenceAs`. Check the actual headers and units. When a requested `read_table` column is missing, inspect `unknownColumns`. With `rowTerms`, the response may keep a column that identifies the matching rows.
+
+For an inactive variant or a collapsed section, inspect `facts.next`. Pass its `locator` and `want` to `click` with the current `sessionId`. For autocomplete, use `fill` without submitting. If the input has a linked listbox, `preview.options` can contain up to five visible choices in the page language. Pass a matching option as the `locator` of `click` only when it identifies the intended choice. Use a fresh snapshot if the options are incomplete or ambiguous.
 
 For calculations, request the inputs in `want`. For a prose summary, start with the URL alone and read `preview.text`. When `preview.fullVisibleText` is `main` or `body`, the text includes that region's visible text at read time, with whitespace normalized. The preview is still partial for links, hidden panels and later updates. If the requested evidence is present, cite the returned URL and stop reading.
 
-Include `want` when opening a page, navigating, or clicking a known disclosure. On an open tab, call `read_facts` with the same session ID and the field names. Use one to eight short labels, preferably in the page language. Common English and Korean labels also have aliases. A comma-separated string works for simple names.
+Include `want` when opening a page, navigating, or clicking a known disclosure. On an open tab, call `read_facts` with the same session ID and the field names. Use one to sixteen short labels, preferably in the page language. Common English and Korean labels also have aliases. A comma-separated string works for simple names.
 
 ```json
 {"url":"https://example.org/catalog/desk","want":["Price","Width","Depth","Shipping fee"]}
@@ -103,6 +169,7 @@ When several tables contain up to 2,000 rows in total, a `rowTerms` lookup witho
 | --- | --- |
 | `browser_status` | Inspect Chrome status |
 | `browser_doctor` | Diagnose the browser; with `fix: true`, repair it safely: reattach or relaunch, clear stale locks, sweep idle tabs, restore the login backup |
+| `lookup` | Read fields, including verified detail panels and named comparison tabs |
 | `session_open`, `session_list`, `session_close` | Manage tabs |
 | `navigate`, `back` | Move an existing tab |
 | `snapshot`, `list_items`, `forms` | Compact page inspection |
